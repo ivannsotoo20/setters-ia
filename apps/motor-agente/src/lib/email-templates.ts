@@ -458,7 +458,11 @@ function renderDailyHealth(args: RenderArgs): RenderedEmail {
       : `<ul style="margin:0 0 14px 0;padding-left:20px;color:#374151;font-size:15px;line-height:1.65;">${findings
           .map((f) => `<li style="margin:0 0 6px 0;">${esc(f)}</li>`)
           .join('')}</ul>`;
-  const body = `${list}
+  const notes = Array.isArray(p.notes) ? p.notes.map(String) : [];
+  const notesHtml = notes
+    .map((n) => `<p style="margin:0 0 14px 0;color:#374151;font-size:15px;line-height:1.65;">${esc(n)}</p>`)
+    .join('');
+  const body = `${list}${notesHtml}
 ${field('Turnos del setter', m.turns)}
 ${field('Turnos fallidos', m.failed_turns)}
 ${field('Mensajes de leads', m.lead_messages)}

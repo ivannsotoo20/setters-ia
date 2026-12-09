@@ -9,6 +9,7 @@ import {
   evaluateDailyHealth,
   madridDayAndHour,
   runDailyHealthReport,
+  dailyHealthNotes,
   type DailyHealthMetrics,
 } from '../src/services/daily-health-report.js';
 import { renderAgencyEmailTemplate } from '../src/lib/email-templates.js';
@@ -298,6 +299,15 @@ describe('parte diario', () => {
     expect(v.findings[0]).toMatch(/4 turnos fallaron por otros motivos .*V21/);
   });
 
+  it('con la clave aparcada sigue en orden, pero dice quién paga (Tania, 9-dic)', () => {
+    const m = { ...base, platformKeySince: '2026-12-09T07:44:00.000Z' };
+    expect(evaluateDailyHealth(m)).toEqual({ status: 'ok', findings: [] });
+    expect(dailyHealthNotes(m)).toEqual([
+      'Usa la clave de Anthropic de Fyzon desde el 2026-12-09: su gasto real de las últimas 24 h (2.10 $) lo paga Fyzon. Cuando recargue su cuenta, hay que devolverle su clave.',
+    ]);
+    expect(dailyHealthNotes(base)).toEqual([]);
+  });
+
   it('la hora y el día son los de Madrid', () => {
     expect(madridDayAndHour(new Date('2026-12-09T07:30:00Z'))).toEqual({ day: '2026-12-09', hour: 8 });
     expect(madridDayAndHour(new Date('2026-12-09T23:30:00Z'))).toEqual({ day: '2026-12-10', hour: 0 });
@@ -315,6 +325,7 @@ describe('parte diario', () => {
       conversation_messages: [{ id: 1, tenant_id: 7, conversation_id: 1, source: 'lead', sent_at: hoursAgo(2.1) }],
       notification_events: [],
       conversations: [],
+      tenant_configs: [{ tenant_id: 7, parked_at: '2026-12-09T07:44:00.000Z' }],
     };
     const claimed = new Set<string>();
     const deps = {
@@ -333,8 +344,9 @@ describe('parte diario', () => {
     expect(second).toEqual({ sent: 0, skipped: 'already_sent' });
 
     const ev = tables.notification_events!.find((e) => (e.payload as { kind?: string }).kind === 'daily_health')!;
-    const payload = ev.payload as { status: string; metrics: { real_usd: number; turns: number } };
+    const payload = ev.payload as { status: string; notes: string[]; metrics: { real_usd: number; turns: number } };
     expect(payload.status).toBe('ok');
+    expect(payload.notes[0]).toMatch(/lo paga Fyzon/);
     expect(payload.metrics.turns).toBe(1);
     expect(payload.metrics.real_usd).toBe(0.03);
   });
@@ -360,5 +372,11 @@ describe('correos de los avisos nuevos', () => {
     });
     expect(bad.subject).toBe('[Fyzon] Parte diario del setter: 2 cosas a revisar · Tania');
     expect(bad.html).toContain('<li');
+    const noted = renderAgencyEmailTemplate('error_motor' as never, {
+      tenantName: 'Tania',
+      payload: { kind: 'daily_health', findings: [], notes: ['Usa la clave de Anthropic de Fyzon'], metrics: {} },
+    });
+    expect(noted.subject).toBe('[Fyzon] Parte diario del setter: todo en orden · Tania');
+    expect(noted.html).toContain('Usa la clave de Anthropic de Fyzon');
   });
 });

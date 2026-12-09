@@ -42,6 +42,11 @@ export interface DailyHealthMetrics {
   simUsd: number;
   /** Media diaria de gasto real de los 7 días anteriores; null sin historia. */
   avgRealUsd7d: number | null;
+  /**
+   * Si el tenant trajo su clave y está aparcada (`blob_disabled`), desde cuándo:
+   * su tráfico lo paga la clave de la plataforma. null en el caso normal.
+   */
+  platformKeySince?: string | null;
 }
 
 export interface DailyHealthVerdict {
@@ -50,6 +55,22 @@ export interface DailyHealthVerdict {
 }
 
 const usd = (n: number) => `${n.toFixed(2)} $`;
+
+/**
+ * Lo que conviene saber sin que sea un fallo: el parte sigue «en orden». Hoy,
+ * solo una: la clave propia del tenant está aparcada y su gasto lo paga Fyzon
+ * (Tania, desde el 9-dic-2026). Que se vea cada día para no olvidar devolverla.
+ */
+export function dailyHealthNotes(m: DailyHealthMetrics): string[] {
+  const notes: string[] = [];
+  if (m.platformKeySince) {
+    const since = m.platformKeySince.slice(0, 10);
+    notes.push(
+      `Usa la clave de Anthropic de Fyzon desde el ${since}: su gasto real de las últimas 24 h (${usd(m.realUsd)}) lo paga Fyzon. Cuando recargue su cuenta, hay que devolverle su clave.`,
+    );
+  }
+  return notes;
+}
 
 /** Lo que hay que revisar. Sin hallazgos, todo en orden. */
 export function evaluateDailyHealth(m: DailyHealthMetrics): DailyHealthVerdict {
@@ -106,6 +127,14 @@ async function paged<T>(
   return out;
 }
 
+async function parkedKeys(supabase: SupabaseClient): Promise<Array<{ tenant_id: unknown; parked_at: unknown }>> {
+  const { data, error } = await supabase
+    .from('tenant_configs')
+    .select('tenant_id, parked_at:anthropic_api_key_encrypted->>disabled_at');
+  if (error || !Array.isArray(data)) return [];
+  return data as Array<{ tenant_id: unknown; parked_at: unknown }>;
+}
+
 export async function collectDailyHealth(
   supabase: SupabaseClient,
   now: Date = new Date(),
@@ -114,7 +143,7 @@ export async function collectDailyHealth(
   const dayAgo = new Date(nowMs - DAY_MS).toISOString();
   const weekAgo = new Date(nowMs - 8 * DAY_MS).toISOString();
 
-  const [runs, calls, leadMsgs, events, silent] = await Promise.all([
+  const [runs, calls, leadMsgs, events, silent, parked] = await Promise.all([
     paged<{ tenant_id: unknown; outcome: unknown; error_message: unknown }>(
       (from, to) =>
         supabase
@@ -159,6 +188,8 @@ export async function collectDailyHealth(
       'notification_events',
     ),
     findSilentConversations({ supabase: supabase as never, now: () => now, lookbackHours: 24 }),
+    // Solo la fecha de aparcado: el blob cifrado no sale de la BD.
+    parkedKeys(supabase),
   ]);
 
   const byTenant = new Map<number, DailyHealthMetrics>();
@@ -230,6 +261,10 @@ export async function collectDailyHealth(
   for (const [tenantId, m] of byTenant) {
     if (tenantsWithHistory.has(tenantId)) m.avgRealUsd7d = (realPrevByTenant.get(tenantId) ?? 0) / 7;
   }
+  for (const p of parked) {
+    const m = byTenant.get(Number(p.tenant_id));
+    if (m && typeof p.parked_at === 'string' && p.parked_at) m.platformKeySince = p.parked_at;
+  }
 
   return [...byTenant.values()].filter(
     // Mensajes sin turnos no cuentan como actividad: es un tenant con la IA
@@ -285,6 +320,7 @@ export async function runDailyHealthReport(
         day,
         status: verdict.status,
         findings: verdict.findings,
+        notes: dailyHealthNotes(m),
         metrics: {
           turns: m.turns,
           failed_turns: m.failedTurns,
