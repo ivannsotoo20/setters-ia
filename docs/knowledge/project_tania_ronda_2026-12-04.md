@@ -377,6 +377,13 @@ En el gasto real no hay bucles: la conversación más cara de los 21 días cost�
   abandonados, personas esperando, gasto real contra la media de 7 días y gasto de simulaciones.
   No llama a ningún modelo.
 
+**Tania con la clave de Fyzon (9-dic, 07:44 UTC, decisión de Iván).** Su clave seguía sin saldo tras el
+despliegue, así que el tenant 7 pasa a la clave de la plataforma: en
+`tenant_configs.anthropic_api_key_encrypted` su blob se aparcó como `blob_disabled` (no se borró), y
+el motor, que solo lee `blob`, cae a la de plataforma. **Fyzon paga su tráfico hasta que se
+revierta.** Para volver a su clave cuando recargue: renombrar `blob_disabled` a `blob` en esa fila, o
+que ella vuelva a guardar su clave en el panel (la valida contra Anthropic).
+
 **Lo que no cubre:** fuera de las 23 h el canal no deja contestar con texto libre, así que esas
 conversaciones se contestan a mano. Una conversación cuyo primer mensaje llega sin saldo queda
 pausada por el clasificador y también se mira a mano.
