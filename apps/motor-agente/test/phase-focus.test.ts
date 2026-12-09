@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildPhaseFocusInstruction } from '../src/lib/phase-focus.js';
+import { buildPhaseFocusInstruction, parseCoachOwnsPhases } from '../src/lib/phase-focus.js';
 
 // =============================================================================
 // Focal de fase y focal de cierre por zona (2026-09-26).
@@ -122,5 +122,68 @@ describe('buildPhaseFocusInstruction — el bloque coach manda sobre el resumen 
     const zoneFocus = buildPhaseFocusInstruction(4, false, { zoneClose: true });
     expect(zoneFocus).not.toContain(COACH_CLAUSE);
     expect(zoneFocus).toContain('ESTE TURNO CIERRA POR RESIDENCIA');
+  });
+});
+
+describe('buildPhaseFocusInstruction — el coach marca las fases (coach_owns_phases, 2026-12-04)', () => {
+  // Con la cláusula de arriba, en la batería de Tania del 4-dic el modelo seguía
+  // haciendo el resumen-puente de la F4 ("Voy bien o se me escapa algo?") que su
+  // coach quita: el resumen del Core era la última orden del prompt. Con el
+  // opt-in, F1 a F5 solo dicen la fase y que la marca el coach.
+  const CORE_TEMPLATES = [
+    'microaportes',
+    'TEMA PRINCIPAL',
+    'Cuando dices',
+    'disposición a cambiar',
+    'resumen-puente',
+    'Voy bien',
+    'beneficio analítico',
+    'argumentos',
+    'Hard cap',
+    'Objetivo:',
+  ];
+
+  it('F1 a F5 no repiten el resumen del Core y remiten a la fase del coach', () => {
+    for (const phase of [1, 2, 3, 4, 5]) {
+      const focus = buildPhaseFocusInstruction(phase, false, { coachOwnsPhases: true });
+      expect(focus).toContain(`AHORA ESTÁS EN FASE ${phase}.`);
+      expect(focus).toContain(`coach_phase_massage_fase${phase}`);
+      expect(focus).toContain('coach_structural_modifications_phases');
+      for (const t of CORE_TEMPLATES) expect(focus).not.toContain(t);
+    }
+  });
+
+  it('F1 a F4 dicen que el enlace es de la F6; la F5 conserva la mecánica del enlace al aceptar', () => {
+    for (const phase of [1, 2, 3, 4]) {
+      expect(buildPhaseFocusInstruction(phase, false, { coachOwnsPhases: true })).toContain(
+        'El enlace de agenda pertenece a la F6',
+      );
+    }
+    const f5 = buildPhaseFocusInstruction(5, false, { coachOwnsPhases: true });
+    expect(f5).toContain('le das el enlace ya, salvo que tu bloque coach');
+    expect(f5).toContain('URL se pega entera');
+  });
+
+  it('F6, handoff y zona no cambian con el opt-in', () => {
+    expect(buildPhaseFocusInstruction(6, false, { coachOwnsPhases: true })).toBe(buildPhaseFocusInstruction(6));
+    expect(buildPhaseFocusInstruction(3, true, { coachOwnsPhases: true })).toBe(buildPhaseFocusInstruction(3, true));
+    expect(buildPhaseFocusInstruction(2, false, { coachOwnsPhases: true, zoneClose: true })).toBe(
+      buildPhaseFocusInstruction(2, false, { zoneClose: true }),
+    );
+  });
+
+  it('sin el opt-in, la focal de F1 a F5 es la de siempre', () => {
+    for (const phase of [1, 2, 3, 4, 5]) {
+      expect(buildPhaseFocusInstruction(phase, false, { coachOwnsPhases: false })).toBe(
+        buildPhaseFocusInstruction(phase),
+      );
+    }
+  });
+
+  it('parseCoachOwnsPhases: solo un true explícito', () => {
+    expect(parseCoachOwnsPhases({ coach_owns_phases: true })).toBe(true);
+    for (const v of [null, undefined, {}, { coach_owns_phases: 'true' }, { coach_owns_phases: 1 }, 'x']) {
+      expect(parseCoachOwnsPhases(v)).toBe(false);
+    }
   });
 });

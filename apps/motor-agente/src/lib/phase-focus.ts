@@ -85,6 +85,43 @@ export interface PhaseFocusOptions {
    * la entrenadora con handoff B. Manda sobre `zoneClose`.
    */
   zoneHandoff?: boolean;
+  /**
+   * El bloque coach del tenant define las fases 1 a 5 (`lead_qualification.coach_owns_phases`,
+   * opt-in, 2026-12-04). La focal deja de repetir el resumen del Core: dice en qué fase
+   * está y que la fase la marca el coach. La cláusula COACH_SHAPES_THE_PHASE no bastó: en
+   * la batería de Tania del 4-dic, con el resumen del Core como último bloque del prompt,
+   * el modelo seguía haciendo el resumen-puente de la F4 ("Voy bien o se me escapa algo?")
+   * que su coach quita. F6 no cambia: lleva la mecánica del enlace.
+   */
+  coachOwnsPhases?: boolean;
+}
+
+/** `lead_qualification.coach_owns_phases`: solo un `true` explícito lo activa. */
+export function parseCoachOwnsPhases(leadQualification: unknown): boolean {
+  return (
+    typeof leadQualification === 'object' &&
+    leadQualification !== null &&
+    (leadQualification as Record<string, unknown>).coach_owns_phases === true
+  );
+}
+
+/** La mecánica del enlace al aceptar en la F5: igual con y sin `coachOwnsPhases`. */
+const F5_ACCEPT_MEANS_LINK =
+  'Si en este turno acepta la llamada, pasas a F6 y le das el enlace ya, salvo que tu bloque coach ' +
+  'pida un paso antes del enlace que aún no has dado: entonces ese paso va primero, a no ser que ' +
+  'ella ya haya pedido día, horario o reservar. La URL se pega entera tal y como aparece en <coach_links>.';
+
+/**
+ * Focal de F1 a F5 cuando el coach marca las fases (`coachOwnsPhases`). Sin título del
+ * Core ("PUENTE / RESUMEN" ya pide un resumen) ni sus objetivos, topes o plantillas.
+ */
+function coachOwnedPhaseFocus(phase: number): string {
+  return (
+    `AHORA ESTÁS EN FASE ${phase}. Cómo se hace esta fase lo dice tu bloque coach ` +
+    `(coach_structural_modifications_phases y coach_phase_massage_fase${phase}): haces lo que dice ahí, ` +
+    'no las plantillas de fase del Core. ' +
+    (phase === 5 ? F5_ACCEPT_MEANS_LINK : LINK_BELONGS_TO_F6)
+  );
 }
 
 /**
@@ -193,6 +230,9 @@ export function buildPhaseFocusInstruction(
       `NO propongas videollamada. NO repreguntes. Envía el mensaje del tipo y finaliza.`
     );
   }
+  if (options.coachOwnsPhases === true && currentPhase >= 1 && currentPhase <= 5) {
+    return coachOwnedPhaseFocus(currentPhase);
+  }
   switch (currentPhase) {
     case 1:
       return (
@@ -239,9 +279,7 @@ export function buildPhaseFocusInstruction(
         `Objetivo: proponer la llamada como consecuencia natural de la conversación, no como propuesta comercial. ` +
         `Estructura: transición + justificación (su caso) + beneficio analítico + pregunta cierre. ` +
         `Anclar al TEMA PRINCIPAL del lead. Si duda → 1-2 argumentos distintos antes de cerrar. ` +
-        `Si en este turno acepta la llamada, pasas a F6 y le das el enlace ya, salvo que tu bloque coach ` +
-        `pida un paso antes del enlace que aún no has dado: entonces ese paso va primero, a no ser que ` +
-        `ella ya haya pedido día, horario o reservar. La URL se pega entera tal y como aparece en <coach_links>.`
+        F5_ACCEPT_MEANS_LINK
       );
     case 6:
       return (

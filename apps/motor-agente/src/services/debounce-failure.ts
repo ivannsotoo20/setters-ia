@@ -17,6 +17,8 @@ import {
   registerDebounceFailure,
   DEBOUNCE_RETRY_DELAYS_S,
 } from '../lib/debounce-buffer.js';
+import { isAnthropicNoCreditError } from '../lib/anthropic-errors.js';
+import { notifyNoCredit } from './no-credit-alert.js';
 
 type SupabaseTyped = SupabaseClient<Database>;
 
@@ -44,6 +46,13 @@ export async function handleDebounceFailure(
 ): Promise<DebounceFailureOutcome> {
   const { redis, supabase, log } = deps;
   const errorMessage = err instanceof Error ? err.message : String(err);
+
+  // 2026-12-09 — Sin saldo en Anthropic: se avisa de la causa en el primer
+  // fallo (una vez por tenant cada 3 h), no solo del síntoma al abandonar.
+  const noCredit = isAnthropicNoCreditError(errorMessage);
+  if (noCredit) {
+    await notifyNoCredit({ supabase, log }, { conversationId, source: 'turn', error: errorMessage });
+  }
 
   let attempt: number;
   let retryDelayS: number | null;
@@ -77,7 +86,11 @@ export async function handleDebounceFailure(
     { err, conversationId, attempt },
     'processDebounced failed; intentos agotados, la conversación sale de la cola',
   );
-  await notifyAbandoned(supabase, log, conversationId, attempt, errorMessage);
+  // Sin saldo no se manda un correo por conversación: ya salió el aviso de la
+  // causa, y `turn-recovery` reintenta el turno cuando vuelva el saldo.
+  if (!noCredit) {
+    await notifyAbandoned(supabase, log, conversationId, attempt, errorMessage);
+  }
   return { action: 'abandoned', attempt };
 }
 

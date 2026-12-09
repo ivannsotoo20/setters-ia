@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   clearDebounceFailures,
   dropDebounce,
+  enqueueDebounce,
   flushDeferredDebounces,
   getExpiredDebounces,
   isDebouncePending,
@@ -18,6 +19,8 @@ import { checkIntegrationsHealth } from '../services/integration-health-check.js
 import { checkSilentAi } from '../services/silent-ai-check.js';
 import { checkTenantSpend } from '../services/spend-guard.js';
 import { syncCalendarAppointments } from '../services/calendar-sync.js';
+import { recoverNoCreditTurns } from '../services/turn-recovery.js';
+import { runDailyHealthReport } from '../services/daily-health-report.js';
 import { env } from '../config/env.js';
 
 const DEBOUNCE_TICK_MS = 5_000;
@@ -43,6 +46,14 @@ const SPEND_GUARD_TICK_MS = 5 * 60 * 1_000;
  */
 const CALENDAR_SYNC_TICK_MS = 10 * 60 * 1_000;
 const CALENDAR_SYNC_FIRST_DELAY_MS = 45 * 1_000;
+/**
+ * 2026-12-09 — turnos caídos por falta de saldo en Anthropic: cada 10 min se
+ * vuelven a encolar los que siguen dentro de la ventana de 23 h
+ * (services/turn-recovery.ts). Reintentar sin saldo es gratis.
+ */
+const TURN_RECOVERY_TICK_MS = 10 * 60 * 1_000;
+/** 2026-12-09 — parte diario: se mira cada 15 min si ya toca mandarlo. */
+const DAILY_HEALTH_TICK_MS = 15 * 60 * 1_000;
 export async function cronSchedulerPlugin(app: FastifyInstance): Promise<void> {
   let debounceTimer: NodeJS.Timeout | null = null;
   let outboundTimer: NodeJS.Timeout | null = null;
@@ -57,6 +68,10 @@ export async function cronSchedulerPlugin(app: FastifyInstance): Promise<void> {
   let calendarSyncTimer: NodeJS.Timeout | null = null;
   let calendarSyncFirstTimer: NodeJS.Timeout | null = null;
   let calendarSyncRunning = false;
+  let turnRecoveryTimer: NodeJS.Timeout | null = null;
+  let turnRecoveryRunning = false;
+  let dailyHealthTimer: NodeJS.Timeout | null = null;
+  let dailyHealthRunning = false;
   let stopping = false;
   // Con Redis caído el tick falla cada 5 s; basta un aviso por minuto.
   const logTickDebounceError = createThrottledLog(60_000);
@@ -364,6 +379,58 @@ export async function cronSchedulerPlugin(app: FastifyInstance): Promise<void> {
     }
   };
 
+  const tickTurnRecovery = async () => {
+    if (stopping || turnRecoveryRunning) return;
+    turnRecoveryRunning = true;
+    try {
+      const redis = getRedis();
+      await recoverNoCreditTurns({
+        supabase: getSupabase(),
+        queue: {
+          isPending: (id) => isDebouncePending(redis, id),
+          claim: async (id, ttlSeconds) =>
+            (await redis.set(`fyzon:turn-recovery:${id}`, '1', 'EX', ttlSeconds, 'NX')) === 'OK',
+          requeue: async (id) => {
+            await clearDebounceFailures(redis, id);
+            await enqueueDebounce(redis, id, 1);
+          },
+        },
+        log: app.log as unknown as {
+          info: (obj: unknown, msg?: string) => void;
+          warn: (obj: unknown, msg?: string) => void;
+        },
+      });
+    } catch (err) {
+      app.log.error({ err }, 'tickTurnRecovery error');
+    } finally {
+      turnRecoveryRunning = false;
+    }
+  };
+
+  const tickDailyHealth = async () => {
+    if (stopping || dailyHealthRunning) return;
+    dailyHealthRunning = true;
+    try {
+      const redis = getRedis();
+      await runDailyHealthReport({
+        supabase: getSupabase(),
+        hourLocal: env.DAILY_HEALTH_REPORT_HOUR,
+        // Un parte por día: la clave vive 2 días. Sin Redis no se manda (mejor
+        // un día sin parte que uno repetido cada 15 min).
+        claimDay: async (day) =>
+          (await redis.set(`fyzon:daily-health:${day}`, '1', 'EX', 2 * 24 * 3600, 'NX')) === 'OK',
+        log: app.log as unknown as {
+          info: (obj: unknown, msg?: string) => void;
+          warn: (obj: unknown, msg?: string) => void;
+        },
+      });
+    } catch (err) {
+      app.log.error({ err }, 'tickDailyHealth error');
+    } finally {
+      dailyHealthRunning = false;
+    }
+  };
+
   app.addHook('onReady', async () => {
     // Abre la conexión a Redis ya, no con el primer webhook: sin cola offline,
     // un comando que llega antes de que la conexión esté lista falla al momento.
@@ -391,6 +458,12 @@ export async function cronSchedulerPlugin(app: FastifyInstance): Promise<void> {
       }, CALENDAR_SYNC_FIRST_DELAY_MS);
       calendarSyncTimer = setInterval(tickCalendarSync, CALENDAR_SYNC_TICK_MS);
     }
+    if (env.TURN_RECOVERY_ENABLED) {
+      turnRecoveryTimer = setInterval(tickTurnRecovery, TURN_RECOVERY_TICK_MS);
+    }
+    if (env.DAILY_HEALTH_REPORT_ENABLED) {
+      dailyHealthTimer = setInterval(tickDailyHealth, DAILY_HEALTH_TICK_MS);
+    }
     app.log.info(
       {
         debounceMs: DEBOUNCE_TICK_MS,
@@ -403,6 +476,8 @@ export async function cronSchedulerPlugin(app: FastifyInstance): Promise<void> {
         spendGuardMs: env.SPEND_GUARD_ENABLED ? SPEND_GUARD_TICK_MS : 'disabled',
         conversationMaxAiTurns24h: env.CONVERSATION_MAX_AI_TURNS_24H,
         calendarSyncMs: env.CALENDAR_SYNC_ENABLED ? CALENDAR_SYNC_TICK_MS : 'disabled',
+        turnRecoveryMs: env.TURN_RECOVERY_ENABLED ? TURN_RECOVERY_TICK_MS : 'disabled',
+        dailyHealthMs: env.DAILY_HEALTH_REPORT_ENABLED ? DAILY_HEALTH_TICK_MS : 'disabled',
       },
       'cron-scheduler started',
     );
@@ -420,6 +495,8 @@ export async function cronSchedulerPlugin(app: FastifyInstance): Promise<void> {
     if (spendGuardTimer) clearInterval(spendGuardTimer);
     if (calendarSyncFirstTimer) clearTimeout(calendarSyncFirstTimer);
     if (calendarSyncTimer) clearInterval(calendarSyncTimer);
+    if (turnRecoveryTimer) clearInterval(turnRecoveryTimer);
+    if (dailyHealthTimer) clearInterval(dailyHealthTimer);
     app.log.info('cron-scheduler stopped');
   });
 }

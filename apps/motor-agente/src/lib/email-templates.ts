@@ -432,7 +432,55 @@ const GUARD_TITLES: Record<string, (p: Record<string, unknown>) => { label: stri
     label: 'Turno abandonado',
     subject: `La IA no pudo responder en la conversación #${String(p.conversation_id ?? '?')} tras ${String(p.attempts ?? '?')} intentos`,
   }),
+  // 2026-12-09 (services/no-credit-alert.ts).
+  anthropic_no_credit: () => ({
+    label: 'Sin saldo',
+    subject: 'Sin saldo en Anthropic: la IA no está contestando',
+  }),
 };
+
+/**
+ * Parte diario del setter (2026-12-09, services/daily-health-report.ts): lo que
+ * hay que revisar de las últimas 24 h y las cifras del día.
+ */
+function renderDailyHealth(args: RenderArgs): RenderedEmail {
+  const p = args.payload;
+  const findings = Array.isArray(p.findings) ? p.findings.map(String) : [];
+  const m = (p.metrics ?? {}) as Record<string, unknown>;
+  const core =
+    findings.length === 0
+      ? 'Parte diario del setter: todo en orden'
+      : `Parte diario del setter: ${findings.length} ${findings.length === 1 ? 'cosa' : 'cosas'} a revisar`;
+  const subject = `[Fyzon] ${core} · ${args.tenantName}`;
+  const list =
+    findings.length === 0
+      ? '<p style="margin:0 0 14px 0;color:#374151;font-size:15px;line-height:1.65;">Últimas 24 h sin incidencias.</p>'
+      : `<ul style="margin:0 0 14px 0;padding-left:20px;color:#374151;font-size:15px;line-height:1.65;">${findings
+          .map((f) => `<li style="margin:0 0 6px 0;">${esc(f)}</li>`)
+          .join('')}</ul>`;
+  const body = `${list}
+${field('Turnos del setter', m.turns)}
+${field('Turnos fallidos', m.failed_turns)}
+${field('Mensajes de leads', m.lead_messages)}
+${field('Esperando respuesta ahora', m.waiting_now)}
+${field('Gasto real (USD)', m.real_usd)}
+${field('Media diaria de los 7 días anteriores (USD)', m.avg_real_usd_7d)}
+${field('Simulaciones (USD)', m.sim_usd)}
+${field('Llamadas rechazadas por saldo', m.no_credit_calls)}`;
+  return {
+    subject,
+    html: renderEmailShell({
+      audience: 'admin',
+      variant: 'notification',
+      preheader: core,
+      badge: tenantContext(args.tenantName, 'Parte diario'),
+      title: core,
+      body,
+      cta: { url: panelUrl('/conversations'), label: 'Abrir conversaciones' },
+      showCopyUrl: false,
+    }),
+  };
+}
 
 function renderGuardAlert(kind: string, args: RenderArgs): RenderedEmail {
   const p = args.payload;
@@ -492,6 +540,7 @@ export function renderAgencyEmailTemplate(
   args: RenderArgs,
 ): RenderedEmail {
   if (args.payload.kind === 'ai_silent') return renderAiSilent(args);
+  if (args.payload.kind === 'daily_health') return renderDailyHealth(args);
   const kind = String(args.payload.kind ?? '');
   if (kind in GUARD_TITLES) return renderGuardAlert(kind, args);
   return renderGenericMotorError(args);

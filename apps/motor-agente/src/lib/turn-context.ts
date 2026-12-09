@@ -104,3 +104,110 @@ export function buildCountryInZoneDirective(found: { iso: string; answer: string
     `comentes nada sobre su país ni sobre la zona; declara lead_country_iso=${found.iso}.`
   );
 }
+
+/**
+ * «No te entiendo» / «no lo sé» (2026-12-06, Tania): a esas respuestas el coach
+ * pide dejar la pregunta y seguir con otra cosa, y el modelo la reformulaba en
+ * todas las tandas de la batería («Perdona, me refiero a…»). La regla del bloque
+ * no basta; esta directiva va al final del prompt, en el turno en que pasa.
+ * Opt-in por tenant: `lead_qualification.confusion_moves_on === true`.
+ */
+export function parseConfusionMovesOn(leadQualification: unknown): boolean {
+  return (
+    typeof leadQualification === 'object' &&
+    leadQualification !== null &&
+    (leadQualification as Record<string, unknown>).confusion_moves_on === true
+  );
+}
+
+export type ConfusionKind = 'no_entiende' | 'no_sabe';
+
+// Límites de palabra con \p{L}: \b no ve la «í» final de «entendí».
+const NOT_UNDERSTOOD_RE =
+  /(?<!\p{L})(?:no\s+(?:te\s+)?(?:entiendo|entend[ií]|comprendo)|no\s+s[eé]\s+(?:a\s+qu[eé]|qu[eé]|lo\s+que)\s+(?:te\s+refieres|quieres\s+decir|me\s+(?:dices|preguntas))|a\s+qu[eé]\s+te\s+refieres|qu[eé]\s+quieres\s+decir)(?!\p{L})/iu;
+const DONT_KNOW_ONLY_RE =
+  /^\s*(?:pues\s+|la\s+verdad\s+(?:es\s+que\s+)?|uff?\s+)?no\s+(?:lo\s+)?s[eé](?:\s+(?:muy\s+)?bien)?(?:\s+la\s+verdad)?[\s.,!?…\p{Extended_Pictographic}‍️]*$/iu;
+
+/** Lo que acaba de escribir es «no te entiendo» o, solo eso, «no lo sé». */
+export function detectConfusion(message: string): ConfusionKind | null {
+  const t = message.trim();
+  if (t.length === 0 || t.length > 120) return null;
+  if (NOT_UNDERSTOOD_RE.test(t)) return 'no_entiende';
+  if (DONT_KNOW_ONLY_RE.test(t)) return 'no_sabe';
+  return null;
+}
+
+/**
+ * La directiva del turno. null si no hay confusión o si la pregunta que no
+ * entiende es la del país (esa sí se vuelve a hacer: filtro 3 del coach).
+ */
+export function buildConfusionDirective(
+  kind: ConfusionKind | null,
+  lastAiMessage: string | null,
+  asksForCountry: (text: string) => boolean,
+): string | null {
+  if (!kind) return null;
+  if (lastAiMessage && asksForCountry(lastAiMessage)) return null;
+  const what =
+    kind === 'no_entiende'
+      ? 'te acaba de decir que no entiende tu última pregunta'
+      : 'a tu última pregunta te acaba de contestar que no lo sabe';
+  return (
+    '## No te entiende o no lo sabe (dato del motor)\n\n' +
+    `La persona ${what}. No se la repitas ni se la expliques con otras palabras ` +
+    '(nada de "me refiero a…", "te preguntaba…" ni "lo que quería saber es…"): esa pregunta se ' +
+    'deja y sigues con otra cosa de la conversación, con una pregunta distinta. Si lo que no ' +
+    'entiende es qué le ofreces, contesta con la respuesta breve de tu bloque coach.'
+  );
+}
+
+/**
+ * Burbuja repetida (2026-12-06, Tania: «evite repetir tanto mensajes como
+ * preguntas»). En la batería del 4-dic la apertura «Ya estoy por aquí 😊» volvía
+ * a salir sola en el segundo turno. Se quita del turno la burbuja sin pregunta
+ * ni enlace que ya salió (sola o dentro de otra) en un mensaje anterior de la IA,
+ * siempre que quede al menos otra. Opt-in por tenant:
+ * `lead_qualification.drop_repeated_bubbles === true`.
+ */
+export function parseDropRepeatedBubbles(leadQualification: unknown): boolean {
+  return (
+    typeof leadQualification === 'object' &&
+    leadQualification !== null &&
+    (leadQualification as Record<string, unknown>).drop_repeated_bubbles === true
+  );
+}
+
+function normalizeBubble(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+const MIN_REPEATED_CHARS = 8;
+
+export function dropRepeatedBubbles(
+  parts: ReadonlyArray<string>,
+  previousAiMessages: ReadonlyArray<string>,
+): { parts: string[]; dropped: string[] } {
+  const previous = previousAiMessages
+    .map((m) => normalizeBubble(m))
+    .filter((m) => m.length > 0)
+    .map((m) => ` ${m} `);
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  parts.forEach((part, i) => {
+    const norm = normalizeBubble(part);
+    const repeated =
+      !part.includes('?') &&
+      !/https?:\/\//i.test(part) &&
+      norm.length >= MIN_REPEATED_CHARS &&
+      previous.some((m) => m.includes(` ${norm} `));
+    const othersLeft = kept.length > 0 || i < parts.length - 1;
+    if (repeated && othersLeft) dropped.push(part);
+    else kept.push(part);
+  });
+  return { parts: kept, dropped };
+}

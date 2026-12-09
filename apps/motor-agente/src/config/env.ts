@@ -176,6 +176,26 @@ const envSchema = z.object({
   CONVERSATION_MAX_AI_TURNS_24H: z.coerce.number().int().positive().default(40),
   SPEND_ALERT_USD_PER_HOUR: z.coerce.number().positive().default(3),
   SPEND_PAUSE_USD_PER_HOUR: z.coerce.number().positive().default(8),
+  /**
+   * 2026-12-09 — Tras agotarse el saldo de Tania (6 al 9-dic) por las baterías
+   * de pruebas y quedarse 13 personas sin respuesta:
+   *   - SIMULATE_DAILY_USD_CAP: tope de gasto de TODAS las simulaciones en 24 h
+   *     (services/simulate-budget.ts). Pagan con la clave de la plataforma.
+   *   - TURN_RECOVERY_ENABLED: reintenta solo los turnos caídos por falta de
+   *     saldo cuando vuelve (services/turn-recovery.ts).
+   *   - DAILY_HEALTH_REPORT_ENABLED / DAILY_HEALTH_REPORT_HOUR: parte diario a
+   *     los agency admins a esa hora de Madrid (services/daily-health-report.ts).
+   */
+  SIMULATE_DAILY_USD_CAP: z.coerce.number().nonnegative().default(3),
+  TURN_RECOVERY_ENABLED: z
+    .string()
+    .transform((v) => v !== 'false' && v !== '0')
+    .default('true'),
+  DAILY_HEALTH_REPORT_ENABLED: z
+    .string()
+    .transform((v) => v !== 'false' && v !== '0')
+    .default('true'),
+  DAILY_HEALTH_REPORT_HOUR: z.coerce.number().int().min(0).max(23).default(8),
 });
 
 const parsed = envSchema.safeParse(process.env);

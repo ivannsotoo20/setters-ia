@@ -20,6 +20,12 @@ vi.mock('../src/config/env.js', async (importOriginal) => {
 
 vi.mock('../src/lib/supabase.js', () => ({ getSupabase: () => ({}) }));
 
+// 2026-12-09 — tope de gasto de las simulaciones (services/simulate-budget.ts).
+const simSpendMock = vi.fn(async () => 0);
+vi.mock('../src/services/simulate-budget.js', () => ({
+  simulatorSpendLast24h: () => simSpendMock(),
+}));
+
 vi.mock('../src/lib/anthropic.js', () => ({
   getAnthropicForTenant: async () => ({}),
   getAnthropic: () => ({}),
@@ -82,6 +88,7 @@ let app: FastifyInstance;
 
 beforeEach(async () => {
   runPipelineMock.mockReset().mockResolvedValue(PIPELINE_OK);
+  simSpendMock.mockReset().mockResolvedValue(0);
   app = Fastify({ logger: false });
   await app.register(internalSimulateRoutes);
   await app.ready();
@@ -179,5 +186,22 @@ describe('/internal/simulate — zona', () => {
     const res = await simulate({ phone: '51 987 654 321' });
     expect(res.statusCode).toBe(400);
     expect(runPipelineMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('/internal/simulate — tope de gasto', () => {
+  it('pasado el tope de 24 h contesta 429 y no llama al modelo', async () => {
+    simSpendMock.mockResolvedValue(50);
+    const res = await simulate({});
+    expect(res.statusCode).toBe(429);
+    expect(res.json().error).toBe('simulate_budget_exhausted');
+    expect(runPipelineMock).not.toHaveBeenCalled();
+  });
+
+  it('por debajo del tope simula como siempre', async () => {
+    simSpendMock.mockResolvedValue(0.5);
+    const res = await simulate({});
+    expect(res.statusCode).toBe(200);
+    expect(runPipelineMock).toHaveBeenCalledTimes(1);
   });
 });

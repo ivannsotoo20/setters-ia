@@ -67,6 +67,8 @@ import {
   type AutomationKeywordRow,
 } from './automation-keywords.js';
 import { applyLabelMotor } from './labels/apply-label.js';
+import { isAnthropicNoCreditError } from '../lib/anthropic-errors.js';
+import { notifyNoCredit } from './no-credit-alert.js';
 
 // ============================================================================
 // Modo
@@ -353,6 +355,14 @@ export async function applyInboundIntentGate(
         { event: 'intent_gate', tenantId, conversationId, provider, mode, err: verdict.error },
         'intent_gate: el modelo no respondió; IA pausada (fail-closed)',
       );
+      // 2026-12-09 — Si fue por saldo, que se sepa la causa: esta conversación
+      // queda pausada y la tiene que mirar una persona.
+      if (isAnthropicNoCreditError(verdict.error)) {
+        await notifyNoCredit(
+          { supabase },
+          { tenantId, conversationId, source: 'intent_gate', error: verdict.error },
+        );
+      }
     } else {
       outcome = verdict.intent;
       const record = {

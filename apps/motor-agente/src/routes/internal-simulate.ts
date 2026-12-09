@@ -53,10 +53,10 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import { asksForCountry, closeAlreadySent, runPipeline } from '@fyzon/agent-pipeline';
 import { env } from '../config/env.js';
-import { getAnthropicForTenant } from '../lib/anthropic.js';
+import { getAnthropic } from '../lib/anthropic.js';
 import { getSupabase } from '../lib/supabase.js';
 import { extractBearer, isValidBearer } from '../lib/timing-safe-bearer.js';
-import { buildPhaseFocusInstruction } from '../lib/phase-focus.js';
+import { buildPhaseFocusInstruction, parseCoachOwnsPhases } from '../lib/phase-focus.js';
 import { detectAddressing, buildMirrorLeadDirective } from '../lib/detect-addressing.js';
 import {
   buildLeadLanguageDirective,
@@ -67,7 +67,15 @@ import {
   resolveSpokenLeadLanguage,
   unsupportedLanguageParts,
 } from '../lib/lead-language.js';
-import { buildCountryInZoneDirective, countryAnsweredInZone } from '../lib/turn-context.js';
+import {
+  buildConfusionDirective,
+  buildCountryInZoneDirective,
+  countryAnsweredInZone,
+  detectConfusion,
+  dropRepeatedBubbles,
+  parseConfusionMovesOn,
+  parseDropRepeatedBubbles,
+} from '../lib/turn-context.js';
 import {
   bookingLinkAlreadySent,
   buildNoAppointmentDirective,
@@ -98,6 +106,7 @@ import { buildCountryAsk, renderCountryAskBlock } from '../lib/country-ask.js';
 import { buildPriceGate, parseAllowedPriceText } from '../lib/price-policy.js';
 import { pickResidenceAnswer } from '../services/lead-qualifier.js';
 import { loadSchedulingConfig } from '../services/process-debounced.js';
+import { simulatorSpendLast24h } from '../services/simulate-budget.js';
 import {
   getSimulatedCalendarUrl,
   SIMULATION_TRACKING_SLUG,
@@ -190,8 +199,21 @@ export async function internalSimulateRoutes(app: FastifyInstance): Promise<void
       }
 
       const supabase = getSupabase();
-      // Por tenant: el entrenador prueba con SU clave, igual que en produccion.
-      const anthropic = await getAnthropicForTenant(supabase, body.tenant_id);
+      // 2026-12-09 — Las simulaciones pagan con la clave de la PLATAFORMA, nunca
+      // con la del entrenador: su clave es para contestar a sus leads. Del 4 al
+      // 6-dic las baterías gastaron 26,45 $ de la clave de Tania y le agotaron
+      // el saldo. Además, entre todas no pasan de SIMULATE_DAILY_USD_CAP en 24 h.
+      const simSpent = await simulatorSpendLast24h(supabase);
+      if (simSpent >= env.SIMULATE_DAILY_USD_CAP) {
+        return reply.code(429).send({
+          error: 'simulate_budget_exhausted',
+          spent_usd_24h: Number(simSpent.toFixed(4)),
+          cap_usd_24h: env.SIMULATE_DAILY_USD_CAP,
+          message:
+            'Las simulaciones ya gastaron el tope de 24 h. Espera a que baje o sube SIMULATE_DAILY_USD_CAP a propósito.',
+        });
+      }
+      const anthropic = getAnthropic();
 
       // Mismas preferencias que usaría producción para este tenant: tope de
       // burbujas, palabras prohibidas y tratamiento. Si el simulador usara otras,
@@ -243,6 +265,7 @@ export async function internalSimulateRoutes(app: FastifyInstance): Promise<void
         zoneCloseFreeText: zoneFreeClose != null,
         zoneExploreTurnsLeft: zoneExploreLeft,
         zoneHandoff,
+        coachOwnsPhases: parseCoachOwnsPhases(leadQualification),
       });
 
       let expectedAddressing: 'tu' | 'usted' | undefined;
@@ -323,6 +346,14 @@ export async function internalSimulateRoutes(app: FastifyInstance): Promise<void
         zoneVerdict.kind === 'clear'
           ? buildCountryInZoneDirective(
               countryAnsweredInZone(countryAnswersOf(fullHistory, asksForCountry), zonePolicy?.allowlist),
+            )
+          : null,
+        // 2026-12-06 — «no te entiendo» / «no lo sé», como en producción.
+        parseConfusionMovesOn(leadQualification)
+          ? buildConfusionDirective(
+              detectConfusion(body.message),
+              [...body.history].reverse().find((m) => m.role === 'assistant')?.content ?? null,
+              asksForCountry,
             )
           : null,
       );
@@ -446,6 +477,13 @@ export async function internalSimulateRoutes(app: FastifyInstance): Promise<void
           setterOut.handoff_cause = undefined;
           setterOut.conversation_status = 'active';
           setterOut.phase_decision = Math.min(setterOut.phase_decision, 6);
+        }
+        // 2026-12-06 — Ninguna burbuja ya enviada, como en producción.
+        if (parseDropRepeatedBubbles(leadQualification)) {
+          out.parts = dropRepeatedBubbles(
+            out.parts,
+            body.history.filter((m) => m.role === 'assistant').map((m) => m.content),
+          ).parts;
         }
         // 2026-11-04 — Un solo signo, como en producción (preferencia estricta del trainer).
         const finalParts = schedulingConfig.singlePunctuation ? normalizePartsPunctuation(out.parts) : out.parts;

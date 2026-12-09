@@ -33,7 +33,7 @@ import { loadGhlClientByTenant } from '../lib/load-ghl-client.js';
 import { bookAppointmentFromSlot } from './book-appointment-from-slot.js';
 import { timezoneToLabel } from '../lib/timezone-label.js';
 import { inferTimezoneFromPhone } from '../lib/phone-to-timezone.js';
-import { buildPhaseFocusInstruction } from '../lib/phase-focus.js';
+import { buildPhaseFocusInstruction, parseCoachOwnsPhases } from '../lib/phase-focus.js';
 import { detectAddressing, buildMirrorLeadDirective } from '../lib/detect-addressing.js';
 import {
   buildLeadLanguageDirective,
@@ -48,10 +48,15 @@ import {
 } from '../lib/lead-language.js';
 import { literalPipelineOutput, pauseAndNotifyTrainer, scheduleLiteralTurn } from './literal-turn.js';
 import {
+  buildConfusionDirective,
   buildCountryInZoneDirective,
   buildRepeatedOpenerDirective,
   countryAnsweredInZone,
+  detectConfusion,
   detectRepeatedOpener,
+  dropRepeatedBubbles,
+  parseConfusionMovesOn,
+  parseDropRepeatedBubbles,
 } from '../lib/turn-context.js';
 import {
   bookingLinkAlreadySent,
@@ -754,6 +759,19 @@ export async function processDebounced(
         .filter((b): b is string => Boolean(b))
         .join('\n\n') || null,
   });
+  // 2026-12-06 (Tania) — «no te entiendo» / «no lo sé»: esa pregunta se deja.
+  const lastAiMessage =
+    [...historyForPipeline].reverse().find((m) => m.role === 'assistant')?.content ?? null;
+  const confusionDirective = parseConfusionMovesOn(leadQualification)
+    ? buildConfusionDirective(
+        detectConfusion(recentLeadMessages[recentLeadMessages.length - 1]?.content ?? ''),
+        lastAiMessage,
+        asksForCountry,
+      )
+    : null;
+  if (confusionDirective) {
+    console.log(`[confusion] conv=${conversationId} la pregunta anterior se deja`);
+  }
   const systemDirectives = combineSystemDirectives(
     leadOriginDirective,
     addressingDirective,
@@ -761,6 +779,7 @@ export async function processDebounced(
     bookingDirective,
     repeatedOpenerDirective,
     countryInZoneDirective,
+    confusionDirective,
   );
 
   // Cerebro v5 — instrucción focal corta de la fase activa. El composer la emite
@@ -782,6 +801,7 @@ export async function processDebounced(
     zoneCloseFreeText: zoneFreeClose != null,
     zoneExploreTurnsLeft: zoneExploreLeft,
     zoneHandoff,
+    coachOwnsPhases: parseCoachOwnsPhases(leadQualification),
   });
 
   let pipelineOut;
@@ -1154,6 +1174,20 @@ export async function processDebounced(
     // Si el LLM puso F7, bajamos a F6 (envío de enlace / proposing slots).
     if (pipelineOut.generator.setterOutput.phase_decision >= 7) {
       pipelineOut.generator.setterOutput.phase_decision = 6;
+    }
+  }
+
+  // 2026-12-06 (Tania) — Ninguna burbuja que ya salió en un mensaje anterior de
+  //       la IA (la apertura «Ya estoy por aquí 😊» repetida en el segundo turno).
+  if (parseDropRepeatedBubbles(leadQualification)) {
+    const { parts, dropped } = dropRepeatedBubbles(
+      pipelineOut.parts,
+      historyForPipeline.filter((m) => m.role === 'assistant').map((m) => m.content),
+    );
+    if (dropped.length > 0) {
+      console.log(`[repeated-bubble] conv=${conversationId} quitadas ${dropped.length}`);
+      pipelineOut.parts = parts;
+      pipelineOut.generator.setterOutput.message_raw = parts.join('\n\n');
     }
   }
 
