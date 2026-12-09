@@ -109,6 +109,21 @@ valor, nunca el valor. Escanear antes de commitear.
   de mensajes con «??», la alerta «esperando respuesta» calculada sobre 1.000 filas arbitrarias de
   4.181. Decisiones D5-D8 (cierre fuera de zona en texto libre, profesionales solo en la apertura,
   «Mis textos» antes que velocidad, normalizador de «??»). Fase 1: coach v32 + configuración.
+- [Ronda 2026-11-19: sus siete puntos y la Fase 1 de motor](project_tania_ronda_2026-11-19.md) —
+  causa nº1 medida: el 15 % de los turnos caducaba (la IA mandaba lo que tenía preparado aunque la
+  persona hubiera escrito en el hueco). Fase 1 desplegada el 19-nov (`c31ba17`): turnos caducados,
+  envío doble, residencia frente a nacionalidad, Ceuta y Melilla; idioma y reserva confirmada por el
+  calendario, activados para el tenant 7. Lo del coach quedó para el v33.
+- [Ronda 2026-12-04: sus mensajes del 3 y 4-dic y el coach v33](project_tania_ronda_2026-12-04.md) —
+  tres semanas sin reservas: la entrada cayó en la fuente (también en Facebook, donde la IA no
+  contesta) y los 7 enlaces desde el 16-nov no acabaron en cita. Coach v33 cargado el 5-dic:
+  interés, videollamada y enlace como tres pasos con sus literales, derivación solo con sus señales
+  de seguridad, fuera lo que el modelo copiaba del bloque. Coach v34 cargado el 6-dic: fuera el
+  vocabulario de miedo (Esther) y el dolor nuevo en la pierna ya no manda al médico. Abierto: la
+  voz (comentario antes de la pregunta, emociones que no dijo, L5-S1), «no te entiendo» y la
+  bienvenida repetida. **6 al 9-dic:** las baterías gastaron el saldo de la clave de Tania y 13
+  personas se quedaron sin respuesta; desde `600633c` el simulador paga con la clave de plataforma
+  con tope diario, los turnos caídos por saldo se reintentan solos y hay parte diario (§6c).
 
 ### Autoría de coaches (coach-engineering)
 

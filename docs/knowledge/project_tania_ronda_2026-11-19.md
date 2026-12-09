@@ -103,3 +103,7 @@ caso de Ceuta añadido (no vuelve a preguntar ni comenta el país).
 - La conversación de «SEO» (Tania).
 - «Mis textos / Mis recursos»: los textos de esta ronda (`unsupported_text`, confirmación,
   `pending_text`) nacen ya como config, listos para editarse desde el panel.
+
+**Actualización 2026-12-05:** la Fase 2 entró en el coach v33, cargado el 5-dic, y las preguntas de la
+Fase 0 se le volvieron a mandar a Tania. «No lo sé» / «no te entiendo» sigue sin resolverse. Ver
+[project_tania_ronda_2026-12-04.md](project_tania_ronda_2026-12-04.md).
