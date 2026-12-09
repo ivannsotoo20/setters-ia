@@ -356,8 +356,9 @@ baterías de esta ronda corrieron sobre el tenant 7. Gasto en la clave de Tania 
 
 Tres días de pruebas costaron unas cuatro veces su gasto real, y fue lo que Tania vio como cobro de
 más. El 5-dic de madrugada y el 6-dic desde las 17:02 UTC la clave se quedó sin saldo. Desde ahí
-**ninguna** llamada salió bien hasta la recarga del 9-dic: 99 rechazadas por saldo. Quedaron
-13 personas esperando: 11 con el turno abandonado tras los 6 reintentos, y 2 (16044, 16049) pausadas
+**ninguna** llamada salió bien: 99 rechazadas por saldo hasta el 9-dic de madrugada, y a las
+07:19 UTC del 9-dic, ya con el arreglo desplegado, la clave seguía sin saldo. Quedaron
+13 personas esperando (14 con la que escribió el 9-dic a las 06:54): 11 con el turno abandonado tras los 6 reintentos, y 2 (16044, 16049) pausadas
 por el clasificador del primer mensaje, que falla cerrado. El freno de gasto (`spend-guard`) no lo
 vio porque no cuenta las simulaciones. Los correos de «IA muda» que le llegaban a Iván eran el
 síntoma; ninguno decía la causa.
