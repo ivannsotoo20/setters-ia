@@ -384,6 +384,12 @@ el motor, que solo lee `blob`, cae a la de plataforma. **Fyzon paga su tráfico 
 revierta.** Para volver a su clave cuando recargue: renombrar `blob_disabled` a `blob` en esa fila, o
 que ella vuelva a guardar su clave en el panel (la valida contra Anthropic).
 
+**Acuerdo con Tania (9-dic, Iván).** No se le devuelve el dinero: a cambio, Fyzon paga su API estos
+días, sin fecha de fin fijada. Ella no tiene que recargar, y se le avisa antes de volver a su clave.
+El parte diario lo recuerda con una nota «lo paga Fyzon» y el gasto de las últimas 24 h (`873acf2`).
+A las 08:02 UTC, con la clave de Fyzon, la IA contestó a 16080, 16086, 16095 y 16099. Los mensajes
+salieron entregados.
+
 **Lo que no cubre:** fuera de las 23 h el canal no deja contestar con texto libre, así que esas
 conversaciones se contestan a mano. Una conversación cuyo primer mensaje llega sin saldo queda
 pausada por el clasificador y también se mira a mano.
