@@ -280,6 +280,12 @@ describe('parte diario', () => {
     expect(v.findings.join(' ')).toMatch(/6 personas llevan/);
   });
 
+  it('un tenant con la IA apagada a propósito no sale como caído (tenant 2, 9-dic)', () => {
+    expect(
+      evaluateDailyHealth({ ...base, turns: 0, okCalls: 0, leadMessages: 6, realUsd: 0, avgRealUsd7d: null }),
+    ).toEqual({ status: 'ok', findings: [] });
+  });
+
   it('marca el gasto que duplica la media y las simulaciones caras', () => {
     const v = evaluateDailyHealth({ ...base, realUsd: 9, simUsd: 11.5 });
     expect(v.findings).toHaveLength(2);

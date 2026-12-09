@@ -59,7 +59,9 @@ export function evaluateDailyHealth(m: DailyHealthMetrics): DailyHealthVerdict {
       `La clave de Anthropic se quedó sin saldo: ${m.noCreditCalls} llamadas rechazadas. Hay que recargar.`,
     );
   }
-  if (m.leadMessages > 0 && m.okCalls === 0) {
+  // Solo si la IA lo intentó o alguien espera: en un tenant con la IA apagada a
+  // propósito (tenant 2) escribir sin turnos no es una caída.
+  if (m.leadMessages > 0 && m.okCalls === 0 && (m.failedTurns > 0 || m.waitingNow > 0)) {
     findings.push(
       `Ninguna llamada a la IA salió bien en 24 h, y escribieron ${m.leadMessages} mensajes. La IA está caída.`,
     );
@@ -230,7 +232,9 @@ export async function collectDailyHealth(
   }
 
   return [...byTenant.values()].filter(
-    (m) => m.turns > 0 || m.leadMessages > 0 || m.okCalls > 0 || m.noCreditCalls > 0 || m.simUsd > 0,
+    // Mensajes sin turnos no cuentan como actividad: es un tenant con la IA
+    // apagada o sin integración, y no hay nada que vigilar.
+    (m) => m.turns > 0 || m.okCalls > 0 || m.noCreditCalls > 0 || m.simUsd > 0 || m.waitingNow > 0,
   );
 }
 

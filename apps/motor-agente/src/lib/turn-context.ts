@@ -156,7 +156,8 @@ export function buildConfusionDirective(
     '## No te entiende o no lo sabe (dato del motor)\n\n' +
     `La persona ${what}. No se la repitas ni se la expliques con otras palabras ` +
     '(nada de "me refiero a…", "te preguntaba…" ni "lo que quería saber es…"): esa pregunta se ' +
-    'deja y sigues con otra cosa de la conversación, con una pregunta distinta. Si lo que no ' +
+    'deja sin anunciarlo (nada de "te lo dejo" ni "olvídalo") y sigues con otra cosa de la ' +
+    'conversación, con una pregunta distinta. Si lo que no ' +
     'entiende es qué le ofreces, contesta con la respuesta breve de tu bloque coach.'
   );
 }
