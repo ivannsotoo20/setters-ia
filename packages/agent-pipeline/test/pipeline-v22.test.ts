@@ -126,7 +126,34 @@ const baseInput = {
   composeOverrides: { trackedCalendarUrl: URL_REAL },
 };
 
+const EPISODIO = 'Ya me pasó hace dos años, estuve tres meses sin poder andar bien';
+
 describe('callGateMiss', () => {
+  it('un episodio anterior cuenta con la frase que lo cuenta, y no si no la limitaba (conv 16401)', () => {
+    const miss = (previous_episode_quote?: string) =>
+      callGateMiss({ lead_country_iso: 'US', pain_duration_months: 1, previous_episode: true, previous_episode_quote }, TANIA_GATE);
+    expect(miss(EPISODIO)).toBeNull();
+    expect(miss('El año pasado tuve otra crisis de unas semanas')).toBeNull();
+    expect(miss()).toBe('pain_recent');
+    expect(miss('Sí')).toBe('pain_recent');
+    expect(miss('Nada, podia hacer de todo. Solo sentía en ocasiones rigidez o cansancio')).toBe('pain_recent');
+    expect(miss('Solo sentía en ocasiones rigidez o cansancio')).toBe('pain_recent');
+    // «Varios años» de espalda cuenta, salvo que ella haya dicho que no la limitaba.
+    const years = { lead_country_iso: 'US', pain_duration_months: 1, previous_episode: true, previous_episode_quote: 'La espalda ya varios años' };
+    const said = ['Dolor en la pierna 1 mes. La espalda ya varios años', 'Nada, podia hacer de todo. Solo sentía en ocasiones rigidez o cansancio'];
+    expect(callGateMiss(years, TANIA_GATE, said.slice(0, 1))).toBeNull();
+    expect(callGateMiss(years, TANIA_GATE, said)).toBe('pain_recent');
+    expect(callGateMiss({ ...years, previous_episode_quote: 'La espalda ya varios años... Nada' }, TANIA_GATE, said)).toBe('pain_recent');
+    // Tampoco vale declarar los años de la espalda como tiempo del dolor.
+    expect(callGateMiss({ lead_country_iso: 'US', pain_duration_months: 36 }, TANIA_GATE, said)).toBe('pain_recent');
+    expect(callGateMiss({ lead_country_iso: 'US', pain_duration_months: 36 }, TANIA_GATE, said.slice(0, 1))).toBeNull();
+    expect(callGateMiss({ lead_country_iso: 'US', pain_duration_months: 36 }, TANIA_GATE, ['Llevo tres años fatal', 'Antes podía hacer de todo'])).toBeNull();
+    // Conv 10661: dos años con dolor y una semana de brote.
+    expect(callGateMiss({ lead_country_iso: 'ES', pain_duration_months: 24 }, TANIA_GATE, ['Si, llevo 2 años con dolor en las lumbares. Desde mayo hacía vida normal a pesar del dolor pero hace una semana que el dolor es insoportable'])).toBeNull();
+    // Entre crisis hacía vida normal: la crisis sigue contando.
+    expect(callGateMiss({ ...years, previous_episode_quote: EPISODIO }, TANIA_GATE, [EPISODIO, 'Luego podía hacer de todo'])).toBeNull();
+  });
+
   it('sin país declarado, o de fuera, no pasa', () => {
     expect(callGateMiss({ pain_duration_months: 12 }, TANIA_GATE)).toBe('country_unknown');
     expect(callGateMiss({ lead_country_iso: 'PE', pain_duration_months: 12 }, TANIA_GATE)).toBe('country_out');
@@ -141,7 +168,7 @@ describe('callGateMiss', () => {
     expect(callGateMiss({ lead_country_iso: 'ES' }, TANIA_GATE)).toBe('pain_unknown');
     expect(callGateMiss({ lead_country_iso: 'ES', pain_duration_months: 1 }, TANIA_GATE)).toBe('pain_recent');
     expect(
-      callGateMiss({ lead_country_iso: 'ES', pain_duration_months: 1, previous_episode: true }, TANIA_GATE),
+      callGateMiss({ lead_country_iso: 'ES', pain_duration_months: 1, previous_episode: true, previous_episode_quote: EPISODIO }, TANIA_GATE),
     ).toBeNull();
     expect(callGateMiss({ lead_country_iso: 'es', pain_duration_months: 3 }, TANIA_GATE)).toBeNull();
   });
@@ -267,6 +294,7 @@ describe('pipeline — V22 cerrojo de la videollamada', () => {
         lead_country_iso: 'ES',
         pain_duration_months: 0.5,
         previous_episode: true,
+        previous_episode_quote: EPISODIO,
       }),
     ]);
     await runPipeline({ supabase: makeFakeSupabase(), anthropic }, baseInput as any);

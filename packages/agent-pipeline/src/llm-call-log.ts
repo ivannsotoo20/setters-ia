@@ -81,6 +81,12 @@ export function summarizeSetterOutput(out: SetterToolOutput): Record<string, unk
     phase_decision: out.phase_decision,
     resources_to_send: out.resources_to_send,
     handoff_cause: out.handoff_cause,
+    // Lo que declara para el cerrojo de la videollamada (V22): sin esto no se podía
+    // saber con qué dato pasó un turno (conv 16401, 2026-12-28).
+    lead_country_iso: out.lead_country_iso,
+    pain_duration_months: out.pain_duration_months,
+    previous_episode: out.previous_episode,
+    previous_episode_quote: out.previous_episode_quote,
     reasoning: out.reasoning,
   };
 }

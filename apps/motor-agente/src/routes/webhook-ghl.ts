@@ -13,13 +13,16 @@ import { getRedis, tryClaimDedupKey } from '../lib/redis.js';
 import { getSupabase } from '../lib/supabase.js';
 import { getAnthropicForTenant } from '../lib/anthropic.js';
 
-import { verifyMarketplaceWebhook } from '../lib/webhook-verify-marketplace.js';
+import { createGhlSigningKeyResolver } from '../lib/ghl-signing-keys.js';
+import { logger } from '../lib/logger.js';
+import { verifyGhlRequest } from '../lib/verify-ghl-request.js';
 import { touchIntegrationLastWebhook } from '../lib/touch-integration.js';
 import { safeLogBody } from '../lib/log-redact.js';
 import {
   routeGhlInbound,
   routeGhlOutbound,
 } from '../services/ghl-message-router.js';
+import { createWebhookRejectedMonitor } from '../services/webhook-rejected-alert.js';
 import {
   findMessageByProviderId,
   resolveTenantByOauthLocation,
@@ -31,6 +34,9 @@ import {
 } from './webhook-ghl-calendar.js';
 
 const DEFAULT_DEBOUNCE_SECONDS = 25;
+
+const resolveSigningKey = createGhlSigningKeyResolver({ log: logger });
+const rejectedMonitor = createWebhookRejectedMonitor({ log: logger });
 
 interface WebhookParams {
   tenant_token: string;
@@ -102,30 +108,26 @@ export async function webhookGhlRoutes(app: FastifyInstance): Promise<void> {
       //    verificar NADA el día que GHL retire ese header.
       const verifyMode = env.GHL_WEBHOOK_VERIFY_MODE;
       if (verifyMode !== 'disabled') {
-        const rawBody =
-          request.rawBody ??
-          Buffer.from(
-            typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {}),
-            'utf8',
-          );
-        const result = verifyMarketplaceWebhook({
-          rawBody,
-          rsaSignatureHeader: pickHeader(request, 'x-wh-signature'),
-          hmacSignatureHeader: pickHeader(request, 'x-ghl-signature'),
-          rsaPublicKeyPem: env.GHL_WEBHOOK_PUBLIC_KEY_PEM,
-          ed25519PublicKeyPem: env.GHL_WEBHOOK_ED25519_PUBLIC_KEY_PEM,
-          hmacSharedSecret: env.GHL_OAUTH_SHARED_SECRET,
-        });
+        const result = await verifySignature(request);
         if (!result.ok) {
           request.log.warn(
-            { tenantId, verifyMode, reason: result.reason },
+            { tenantId, verifyMode, reason: result.reason, kid: signatureKid(request) },
             `webhook-ghl: signature verification failed (${result.reason})`,
           );
+          await rejectedMonitor.rejected({
+            supabase,
+            reason: result.reason,
+            resolveTenantId: async () => tenantId,
+          });
           if (verifyMode === 'enforce') {
             return reply.code(401).send({ error: 'invalid signature', reason: result.reason });
           }
         } else {
-          request.log.info({ tenantId, method: result.method }, 'webhook-ghl: signature OK');
+          rejectedMonitor.accepted();
+          request.log.info(
+            { tenantId, method: result.method, keySource: result.keySource },
+            'webhook-ghl: signature OK',
+          );
         }
       }
 
@@ -282,30 +284,31 @@ export async function webhookGhlRoutes(app: FastifyInstance): Promise<void> {
       // 1. Verificación firma (HMAC + RSA fallback) con verify_mode
       const verifyMode = env.GHL_WEBHOOK_VERIFY_MODE;
       if (verifyMode !== 'disabled') {
-        const rawBody =
-          request.rawBody ??
-          Buffer.from(
-            typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {}),
-            'utf8',
-          );
-        const result = verifyMarketplaceWebhook({
-          rawBody,
-          rsaSignatureHeader: pickHeader(request, 'x-wh-signature'),
-          hmacSignatureHeader: pickHeader(request, 'x-ghl-signature'),
-          rsaPublicKeyPem: env.GHL_WEBHOOK_PUBLIC_KEY_PEM,
-          ed25519PublicKeyPem: env.GHL_WEBHOOK_ED25519_PUBLIC_KEY_PEM,
-          hmacSharedSecret: env.GHL_OAUTH_SHARED_SECRET,
-        });
+        const result = await verifySignature(request);
         if (!result.ok) {
           request.log.warn(
-            { verifyMode, reason: result.reason },
+            { verifyMode, reason: result.reason, kid: signatureKid(request) },
             `webhook-ghl(oauth): signature verification failed (${result.reason})`,
           );
+          const locationId = (request.body as { locationId?: unknown } | null)?.locationId;
+          await rejectedMonitor.rejected({
+            supabase,
+            reason: result.reason,
+            resolveTenantId: () =>
+              resolveTenantByOauthLocation(
+                supabase,
+                typeof locationId === 'string' ? locationId : '',
+              ),
+          });
           if (verifyMode === 'enforce') {
             return reply.code(401).send({ error: 'invalid signature', reason: result.reason });
           }
         } else {
-          request.log.info({ method: result.method }, 'webhook-ghl(oauth): signature OK');
+          rejectedMonitor.accepted();
+          request.log.info(
+            { method: result.method, keySource: result.keySource, kid: signatureKid(request) },
+            'webhook-ghl(oauth): signature OK',
+          );
         }
       }
 
@@ -554,6 +557,32 @@ async function loadDebounceWindow(
   if (error || !data) return DEFAULT_DEBOUNCE_SECONDS;
   const v = Number(data.debounce_window_seconds);
   return Number.isFinite(v) && v > 0 ? v : DEFAULT_DEBOUNCE_SECONDS;
+}
+
+/** Firma del webhook: claves del entorno y, si no valen, la que publica GHL. */
+function verifySignature(request: FastifyRequest) {
+  const rawBody =
+    request.rawBody ??
+    Buffer.from(
+      typeof request.body === 'string' ? request.body : JSON.stringify(request.body ?? {}),
+      'utf8',
+    );
+  return verifyGhlRequest({
+    rawBody,
+    rsaSignatureHeader: pickHeader(request, 'x-wh-signature'),
+    hmacSignatureHeader: pickHeader(request, 'x-ghl-signature'),
+    signatureKid: signatureKid(request),
+    rsaPublicKeyPem: env.GHL_WEBHOOK_PUBLIC_KEY_PEM,
+    ed25519PublicKeysPem: env.GHL_WEBHOOK_ED25519_PUBLIC_KEY_PEM,
+    hmacSharedSecret: env.GHL_OAUTH_SHARED_SECRET,
+    resolveKey: resolveSigningKey,
+  });
+}
+
+/** Identificador de la clave con la que GHL firmó. No es secreto; se recorta
+ *  porque el header llega sin verificar y acaba en los logs. */
+function signatureKid(request: FastifyRequest): string | undefined {
+  return pickHeader(request, 'x-ghl-signature-kid')?.slice(0, 32);
 }
 
 function pickHeader(req: FastifyRequest, name: string): string | undefined {

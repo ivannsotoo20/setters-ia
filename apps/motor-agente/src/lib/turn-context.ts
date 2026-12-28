@@ -212,3 +212,34 @@ export function dropRepeatedBubbles(
   });
   return { parts: kept, dropped };
 }
+
+/**
+ * ¿Lo que acaba de mandar es solo el cierre de una despedida (🙏, «gracias», un
+ * sticker)? Homero (conv 16408, 28-dic): «Muchas gracias buen descanso», la IA se
+ * despidió y él mandó una imagen y un 🙏🏻. El modelo no contestó, con razón, y el
+ * motor lo trató como un fallo: seis reintentos y un correo de turno abandonado.
+ * Solo vale si nuestro último mensaje no preguntaba nada. No obliga a callar:
+ * permite que el modelo lo decida.
+ */
+export function isFarewellAcknowledgement(leadMessages: readonly string[], lastAiMessage: string | null): boolean {
+  if (!lastAiMessage || lastAiMessage.includes('?')) return false;
+  const texts = leadMessages.map((m) => m.trim()).filter((m) => m.length > 0);
+  if (texts.length === 0) return false;
+  let acknowledged = false;
+  for (const text of texts) {
+    if (/^\[media\]$/i.test(text)) continue;
+    const words = text
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s?]/gu, ' ')
+      .trim();
+    if (words.includes('?')) return false;
+    if (words !== '' && !FAREWELL_RE.test(words.replace(/\s+/g, ' '))) return false;
+    acknowledged = true;
+  }
+  return acknowledged;
+}
+
+const FAREWELL_RE =
+  /^(?:(?:muchas|muchisimas|mil|ok|vale|perfecto|genial|igualmente|gracias|de nada|a ti|por todo|buenas|buen|noches|tardes|dia|descanso|hasta|luego|manana|pronto|un|abrazo|saludo|saludos|adios|chao|obrigad[oa]|thanks|thank you|merci)(?:\s+|$))+$/;

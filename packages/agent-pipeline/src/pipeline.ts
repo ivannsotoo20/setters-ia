@@ -10,6 +10,17 @@ import {
 import { runGenerator } from './generator.js';
 import { runJudge } from './judge.js';
 import { runSplitter } from './splitter.js';
+import {
+  answersIdentity,
+  buildZoneCriteriaRetryMessage,
+  identityQuestionIn,
+  stripZoneCriteria,
+  withIdentityReply,
+  zoneCriteriaLeak,
+  ZoneLeakError,
+  type IdentityReply,
+  type ZoneGuard,
+} from './turn-guards.js';
 import type { CallGate, GeneratorInput, GeneratorOutput, GeneratorUsage, SetterToolOutput } from './types.js';
 
 interface RunPipelineDeps {
@@ -130,6 +141,25 @@ export interface PipelineInput extends GeneratorInput {
     firstStepText: string;
     firstStepDone: boolean;
   };
+  /**
+   * V24 (2026-12-28, Tania) — el criterio de zona es interno. Con él, ningún turno
+   * sale enumerando los países de la lista ni contando con quién se trabaja o no,
+   * esté o no la zona rechazada por el motor. Y si el setter declara que la
+   * persona vive fuera (`lead_country_iso`), sus enlaces son solo los del cierre
+   * de zona (`allowedUrls`). Ver `turn-guards.ts`.
+   */
+  zoneGuard?: ZoneGuard & {
+    /** Vídeos que sí puede recibir quien vive fuera. Sin lista, no se miran los enlaces. */
+    allowedUrls?: readonly string[] | null;
+    /** El cierre de la entrenadora, por si el modelo insiste con quien vive fuera. */
+    closeParts?: readonly string[] | null;
+  };
+  /**
+   * V25 (2026-12-28, Tania) — a quien pregunta si habla con una IA se le contesta
+   * con esta respuesta de la entrenadora, tal cual, y detrás la pregunta con la que
+   * se seguía. Solo actúa si el turno del modelo no lo contestaba ya bien.
+   */
+  identity?: { reply: IdentityReply; trainerName?: string | null };
 }
 
 export interface PipelineStageMetric {
@@ -151,6 +181,8 @@ export interface PipelineOutput {
   validator: ValidationResult;
   /** Stage metrics por etapa (incluye coste y latencia). */
   stages: PipelineStageMetric[];
+  /** Comprobaciones que cambiaron el texto del modelo en este turno (V24, V25). */
+  guards?: string[];
   /** Totales agregados. */
   totals: {
     costUsd: number;
@@ -189,6 +221,7 @@ export async function runPipeline(
   // ellos un `message_raw` vacío sigue siendo un error (y su catch se queda con
   // el original). Solo el primer turno puede decidir no contestar.
   const retryInput: PipelineInput = { ...input, allowSilentNoReply: false };
+  const guards: string[] = [];
 
   // === 1. Generator ===
   const generatorOut = await runGenerator(deps, {
@@ -717,9 +750,10 @@ export async function runPipeline(
   // Con la zona rechazada no aplica: V20 y V21 ya obligan al cierre.
   if (input.callGate && validatorCtx.zoneRejected !== true) {
     const gate = input.callGate;
+    const leadMessages = leadMessagesOf(input);
     const calendarUrl = input.composeOverrides?.trackedCalendarUrl ?? null;
     const miss = isCallStep(generatorOut.setterOutput, textForSplitter, calendarUrl)
-      ? callGateMiss(generatorOut.setterOutput, gate)
+      ? callGateMiss(generatorOut.setterOutput, gate, leadMessages)
       : null;
     if (miss) {
       // Si el reintento lanza (red, sobrecarga), el error sube tal cual: el motor
@@ -749,9 +783,113 @@ export async function runPipeline(
         return silentShutdownResult(generatorOut, stages, startedAt);
       }
       const stillMiss = isCallStep(generatorOut.setterOutput, textForSplitter, calendarUrl)
-        ? callGateMiss(generatorOut.setterOutput, gate)
+        ? callGateMiss(generatorOut.setterOutput, gate, leadMessages)
         : null;
       if (stillMiss) throw new CallGateError(stillMiss, generatorOut.setterOutput);
+    }
+  }
+
+  // V25 — identidad (2026-12-28). A un hombre que preguntó si era una IA se le
+  // contestó «Soy Tânia, te escribo yo». Si pregunta y el turno no lo contesta bien,
+  // sale la respuesta de la entrenadora seguida de la pregunta del modelo. Sin
+  // reintento: la frase tiene que salir entera. En el turno del cierre de zona no
+  // aplica: ahí el texto es la despedida.
+  if (input.identity && (validatorCtx.zoneRejected !== true || closeSent || exploring)) {
+    const question = identityQuestionIn(input.userMessage, input.identity.trainerName);
+    if (question && !answersIdentity(textForSplitter, question, input.identity.trainerName)) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[pipeline] V25: preguntan si es una IA y el turno no lo contestaba (tenant=${input.tenantId}, conv=${input.conversationId}, pregunta=${question}). Sale la respuesta de la entrenadora.`,
+      );
+      textForSplitter = withIdentityReply({
+        text: textForSplitter,
+        question,
+        reply: input.identity.reply,
+        language: input.leadLanguage,
+        trainerName: input.identity.trainerName,
+      });
+      generatorOut.setterOutput.message_raw = textForSplitter;
+      guards.push('V25');
+    }
+  }
+
+  // V24 — criterio de zona (2026-12-28). A Eulalia (conv 16304) se le enumeraron
+  // los países admitidos. Un reintento; si insiste, se resuelve aquí: con quien
+  // vive fuera, el cierre de la entrenadora; con los demás, el mismo mensaje sin
+  // las frases que lo cuentan. Solo se tumba si no queda nada que decir.
+  if (input.zoneGuard) {
+    const guard = input.zoneGuard;
+    const allowedKeys = guard.allowedUrls ? new Set(guard.allowedUrls.map(canonicalLinkKey)) : null;
+    const missOf = (out: SetterToolOutput, text: string) => {
+      const leak = zoneCriteriaLeak(text, guard);
+      if (leak) return leak;
+      const blockedLink =
+        allowedKeys != null &&
+        declaresOutOfZone(out, input.callGate) &&
+        extractUrls(text).some((u) => !allowedKeys.has(canonicalLinkKey(u)));
+      return blockedLink ? ('link' as const) : null;
+    };
+    const miss = missOf(generatorOut.setterOutput, textForSplitter);
+    if (miss) {
+      guards.push('V24');
+      let solved = false;
+      try {
+        const retryGen = await runGenerator(deps, {
+          ...retryInput,
+          userMessage: buildZoneCriteriaRetryMessage(miss, guard.allowedUrls ?? [], closeSent),
+          history: [
+            ...input.history,
+            { role: 'user' as const, content: input.userMessage },
+            { role: 'assistant' as const, content: textForSplitter },
+          ],
+          model: input.models?.generator,
+        });
+        stages.push({
+          role: 'generator',
+          model: retryGen.model,
+          usage: retryGen.usage,
+          llmCallId: retryGen.llmCallId,
+          notes: `V24_retry:${miss}`,
+        });
+        const out = retryGen.setterOutput;
+        const skipsCallGate =
+          input.callGate != null &&
+          isCallStep(out, out.message_raw, input.composeOverrides?.trackedCalendarUrl ?? null) &&
+          callGateMiss(out, input.callGate, leadMessagesOf(input)) != null;
+        // Con la zona rechazada el estado ya lo decidieron V20 y V21: del reintento
+        // se toma solo el texto (sin enlaces nuevos), salvo que también cierre.
+        const keepsZoneClose =
+          validatorCtx.zoneRejected !== true ||
+          validateMessage(out.message_raw, validatorCtx, { only: ['V20'] }).violations.length === 0;
+        if (missOf(out, out.message_raw) === null && !skipsCallGate && keepsZoneClose) {
+          if (validatorCtx.zoneRejected !== true || zoneDone(out)) generatorOut.setterOutput = out;
+          else generatorOut.setterOutput.message_raw = out.message_raw;
+          textForSplitter = out.message_raw;
+          solved = true;
+        }
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn(
+          `[pipeline] V24 retry threw (tenant=${input.tenantId}, conv=${input.conversationId}): ${err instanceof Error ? err.message : String(err)}. Se resuelve sin él.`,
+        );
+      }
+      if (!solved) {
+        const close = (guard.closeParts ?? []).filter((p) => p.trim().length > 0);
+        const livesOut = declaresOutOfZone(generatorOut.setterOutput, input.callGate);
+        let fixed: string;
+        if (livesOut && close.length > 0 && !closeAlreadySent(input.history, close)) {
+          fixed = close.join('\n\n');
+          generatorOut.setterOutput.conversation_status = 'disqualified';
+          generatorOut.setterOutput.handoff_cause = undefined;
+          clearBookingProposal(generatorOut.setterOutput);
+        } else {
+          fixed = stripZoneCriteria(textForSplitter, guard);
+          if (miss === 'link' || missOf(generatorOut.setterOutput, fixed) !== null) fixed = '';
+        }
+        if (fixed.length === 0) throw new ZoneLeakError(miss);
+        textForSplitter = fixed;
+        generatorOut.setterOutput.message_raw = fixed;
+      }
     }
   }
 
@@ -810,7 +948,15 @@ export async function runPipeline(
     validator: validatorOut,
     stages,
     totals,
+    ...(guards.length > 0 ? { guards } : {}),
   };
+}
+
+/** ¿El setter ha declarado que la persona vive en un país que no está en la lista? */
+function declaresOutOfZone(out: SetterToolOutput, gate: CallGate | undefined): boolean {
+  const iso = out.lead_country_iso?.trim().toUpperCase();
+  if (!iso || !/^[A-Z]{2}$/.test(iso) || !gate?.allowedCountries) return false;
+  return !gate.allowedCountries.includes(iso);
 }
 
 /**
@@ -1185,21 +1331,85 @@ export function isCallStep(
  * hace falta mirar más), luego el dolor.
  */
 export function callGateMiss(
-  out: Pick<SetterToolOutput, 'lead_country_iso' | 'pain_duration_months' | 'previous_episode'>,
+  out: Pick<
+    SetterToolOutput,
+    'lead_country_iso' | 'pain_duration_months' | 'previous_episode' | 'previous_episode_quote'
+  >,
   gate: CallGate,
+  leadMessages: string[] = [],
 ): CallGateMiss | null {
   if (gate.allowedCountries && !gate.countryKnownInZone) {
     const iso = out.lead_country_iso?.toUpperCase();
     if (!iso) return 'country_unknown';
     if (!gate.allowedCountries.includes(iso)) return 'country_out';
   }
-  if (gate.minPainMonths != null && out.previous_episode !== true) {
-    const months = out.pain_duration_months;
+  if (gate.minPainMonths != null && !describesPreviousEpisode(out, leadMessages)) {
+    const months = limitingPainMonths(out, leadMessages);
     if (months == null) return 'pain_unknown';
     if (months < gate.minPainMonths) return 'pain_recent';
   }
   return null;
 }
+
+/** Lo que ha escrito ella: el historial y la tanda de este turno. */
+function leadMessagesOf(input: Pick<PipelineInput, 'history' | 'userMessage'>): string[] {
+  return [...input.history.filter((h) => h.role === 'user').map((h) => h.content), input.userMessage];
+}
+
+/**
+ * 2026-12-28 — Un episodio anterior cuenta si el setter trae la frase de ella que lo
+ * cuenta. En la conv 16401 (4916) la «rigidez o cansancio» de siempre, con la que
+ * «podía hacer de todo», pasaba por episodio anterior de una ciática de un mes y le
+ * llegó la agenda. Por eso, si ella ha dicho que lo de antes no la limitaba, no basta
+ * con llevar años («La espalda ya varios años»): la frase tiene que contar qué pasó.
+ */
+export function describesPreviousEpisode(
+  out: Pick<SetterToolOutput, 'previous_episode' | 'previous_episode_quote'>,
+  leadMessages: string[] = [],
+): boolean {
+  if (out.previous_episode !== true) return false;
+  const quote = foldAccents(out.previous_episode_quote ?? '');
+  if (quote.split(/\s+/).filter((w) => /\p{L}/u.test(w)).length < 3) return false;
+  if (NOT_LIMITING_RE.test(quote)) return false;
+  if (leadMessages.some((m) => NOT_LIMITING_RE.test(foldAccents(m)))) return EPISODE_RE.test(quote);
+  return true;
+}
+
+const NOT_LIMITING_RE =
+  /(?<![a-z])(?:podia hacer de todo|hacia de todo|hacia (?:mi )?vida normal|no me (?:limitaba|impedia)|sin limitaciones|(?:solo|solamente|nada mas) (?:sentia|tenia|notaba)[^.\n]{0,30}(?:rigidez|cansancio|molestias?|tension))(?![a-z])/;
+
+/**
+ * Meses del dolor que la limita. Si ella ha dicho que lo de antes no la limitaba y
+ * ha dado un tiempo corto («Llevo 1 mes así»), manda el suyo (el más largo): en la 16401 el setter
+ * llegó a declarar 36 meses, los de la rigidez de espalda.
+ */
+export function limitingPainMonths(
+  out: Pick<SetterToolOutput, 'pain_duration_months'>,
+  leadMessages: string[],
+): number | undefined {
+  const declared = out.pain_duration_months;
+  const said = leadMessages.map(foldAccents);
+  if (declared == null || !said.some((m) => NOT_LIMITING_RE.test(m))) return declared;
+  const spans = said.flatMap((m) => [...m.matchAll(SPAN_RE)].map(toMonths));
+  return spans.length ? Math.min(declared, Math.max(...spans)) : declared;
+}
+
+/** «llevo 1 mes», «hace dos semanas», «dolor en la pierna 1 mes», «llevo 2 años con dolor». */
+const SPAN_RE =
+  /(?<![a-z])(?:llevo|hace|desde hace|dolor|duele)(?:\s+(?!no\b)[a-z]+){0,4}?\s+(\d{1,2}|un|una|dos|tres|cuatro|cinco|seis|varios|muchos)\s+(dias?|semanas?|mes|meses|anos?)(?![a-z])/g;
+
+const NUMBER_WORDS: Record<string, number> = { un: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, varios: 3, muchos: 6 };
+
+function toMonths(m: RegExpMatchArray): number {
+  const n = NUMBER_WORDS[m[1]!] ?? Number(m[1]);
+  const unit = m[2]!;
+  if (unit.startsWith('ano')) return n * 12;
+  return unit.startsWith('dia') ? n / 30 : unit.startsWith('semana') ? n / 4.3 : n;
+}
+
+/** Un episodio se cuenta con algo que pasó: una crisis, una baja, no poder moverse, cuánto duró. */
+const EPISODE_RE =
+  /(?<![a-z])(?:crisis|brotes?|ataques?|episodios?|lumbago|lumbalgia|ciatica|hospital|urgencias|baja laboral|de baja|operaron|operacion|cirugia|infiltr[a-z]*|enganchad[oa]|bloquead[oa]|sin poder|no (?:me )?podia|no pude|me (?:paso|dio|quede|habia pasado|ha pasado)|(?:estuve|dur[oe]|duraba)[^.\n]{0,30}(?:dias?|semanas?|mes|meses))(?![a-z])/;
 
 /** Prefijo estable del error de V22: el motor lo reconoce para no reencolar el turno. */
 export const CALL_GATE_ERROR_PREFIX = 'V22: videollamada sin cualificar';
@@ -1266,7 +1476,8 @@ function buildCallGateRetryMessage(
         `no has declarado desde cuándo le duele: la entrenadora solo hace videollamada a quien ` +
         `lleva al menos ${gate.minPainMonths} meses con el dolor o ha tenido un episodio anterior. ` +
         `Si ella YA te lo ha dicho (en el chat o en su formulario), devuelve tu misma respuesta y ` +
-        `rellena pain_duration_months (y previous_episode si describió un episodio anterior). Si ` +
+        `rellena pain_duration_months (y, si describió un episodio anterior, previous_episode con ` +
+        `su frase en previous_episode_quote). Si ` +
         `no, reescribe TU ÚLTIMA respuesta preguntándoselo, con naturalidad y en una sola ` +
         `pregunta, ` +
         noCall +
@@ -1278,7 +1489,8 @@ function buildCallGateRetryMessage(
         `según tú mismo lleva ${out.pain_duration_months} meses con el dolor y no ha descrito un ` +
         `episodio anterior: con el criterio de la entrenadora (al menos ${gate.minPainMonths} ` +
         `meses o un episodio anterior) no es caso de videollamada. Si en realidad sí describió un ` +
-        `episodio anterior del mismo dolor, devuelve tu misma respuesta con previous_episode=true. ` +
+        `episodio anterior del mismo dolor, devuelve tu misma respuesta con previous_episode=true y copia en previous_episode_quote la ` +
+        `frase de ella que lo cuenta (una rigidez que la dejaba hacer de todo no es un episodio). ` +
         `Si no, reescribe TU ÚLTIMA respuesta siguiendo lo que tu bloque dice para el dolor ` +
         `reciente, ` +
         noCall +

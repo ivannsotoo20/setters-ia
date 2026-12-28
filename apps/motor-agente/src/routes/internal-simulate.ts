@@ -52,6 +52,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z, ZodError } from 'zod';
 import { asksForCountry, closeAlreadySent, runPipeline } from '@fyzon/agent-pipeline';
+import { buildZoneGuard, parseIdentityReply } from '../lib/turn-guards-config.js';
 import { env } from '../config/env.js';
 import { getAnthropic } from '../lib/anthropic.js';
 import { getSupabase } from '../lib/supabase.js';
@@ -450,6 +451,9 @@ export async function internalSimulateRoutes(app: FastifyInstance): Promise<void
             callGate,
             countryAsk,
             leadLanguage,
+            // V24 (criterio de zona) y V25 (identidad), como en producción.
+            zoneGuard: buildZoneGuard(zonePolicy),
+            identity: parseIdentityReply(leadQualification),
             // Precio autorizado por la entrenadora: el Judge y V11 no lo quitan.
             allowedPriceText: parseAllowedPriceText(leadQualification),
             priceGate,
@@ -544,6 +548,8 @@ export async function internalSimulateRoutes(app: FastifyInstance): Promise<void
           retries: (out.stages ?? [])
             .map((s) => s.notes ?? '')
             .filter((n) => n.includes('_retry')),
+          // Comprobaciones que cambiaron el texto del modelo (V24, V25).
+          guards: out.guards ?? [],
           latency_ms: Date.now() - startedAt,
           simulated: true,
         });

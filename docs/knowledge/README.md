@@ -124,6 +124,9 @@ valor, nunca el valor. Escanear antes de commitear.
   bienvenida repetida. **6 al 9-dic:** las baterías gastaron el saldo de la clave de Tania y 13
   personas se quedaron sin respuesta; desde `600633c` el simulador paga con la clave de plataforma
   con tope diario, los turnos caídos por saldo se reintentan solos y hay parte diario (§6c).
+- [Ronda 2026-12-28: la caída de Instagram y tres errores](project_tania_ronda_2026-12-28.md) —
+  GHL cambió su clave de firma y el motor rechazó Instagram y Facebook una semana. Clave por `kid`, aviso
+  de canal mudo, V24 (criterio de zona), V25 (identidad) y coach v36, pendientes del OK de Iván.
 
 ### Autoría de coaches (coach-engineering)
 

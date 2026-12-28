@@ -92,6 +92,8 @@ export interface SetterToolOutput {
   pain_duration_months?: number;
   /** Ha descrito un episodio anterior del mismo dolor, antes de esta crisis. */
   previous_episode?: boolean;
+  /** La frase de ella que cuenta ese episodio. Sin ella, el episodio no cuenta para V22. */
+  previous_episode_quote?: string;
 }
 
 /**

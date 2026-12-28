@@ -51,6 +51,18 @@ export {
 } from './splitter.js';
 
 export {
+  ZoneLeakError,
+  ZONE_LEAK_ERROR_PREFIX,
+  zoneCriteriaLeak,
+  stripZoneCriteria,
+  identityQuestionIn,
+  answersIdentity,
+  type IdentityReply,
+  type IdentityQuestion,
+  type ZoneGuard,
+} from './turn-guards.js';
+
+export {
   runPipeline,
   isZoneClose,
   isZoneHandoffB,

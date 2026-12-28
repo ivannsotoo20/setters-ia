@@ -454,7 +454,21 @@ export function evaluateZone(input: {
       }
       if (statement?.kind === 'other') {
         declaredOtherPlace = true;
+        // 2026-12-28 — «Estoy viviendo en la provincia de las tunas» no desmiente
+        // el «desde una provincia de cuba» de antes: lo concreta (Eulalia, conv
+        // 16304). Una provincia o un municipio sin país se deja atrás y decide lo
+        // que dijera antes; si no dijo nada de fuera, cuenta como otro sitio.
+        if (namesOnlyASubdivision(message, policy)) continue;
         break;
+      }
+    }
+    if (declaredOtherPlace) {
+      const earlier = (input.countryAnswers ?? []).map((a) => longCountryAnswerTerm(a, policy)).find(Boolean);
+      const lastWithLead = [...leadMessages]
+        .reverse()
+        .find((m) => typeof m === 'string' && classifyResidenceStatement(m, policy.countryRejectTerms) !== null);
+      if (earlier && lastWithLead && namesOnlyASubdivision(lastWithLead, policy)) {
+        return { kind: 'reject_by_declaration', term: earlier, excerpt: excerptAround(lastWithLead) };
       }
     }
     // 1b. 2026-10-21 — la respuesta corta a NUESTRA pregunta del país es su
@@ -476,7 +490,7 @@ export function evaluateZone(input: {
       );
       for (let i = answers.length - 1; i >= 0; i--) {
         const answer = answers[i]!;
-        const term = shortCountryAnswerTerm(answer, policy);
+        const term = shortCountryAnswerTerm(answer, policy) ?? longCountryAnswerTerm(answer, policy);
         if (!term) continue;
         if (namesAnotherPlace) return { kind: 'mention', term, excerpt: excerptAround(answer) };
         return { kind: 'reject_by_declaration', term, excerpt: excerptAround(answer) };
@@ -533,6 +547,60 @@ function shortCountryAnswerTerm(message: string, policy: ZonePolicy): string | n
     return null;
   }
   return term;
+}
+
+/** Una parte de un país, delante del sitio: «una provincia de Cuba», «el norte de Colombia». */
+const SUBDIVISION =
+  String.raw`(?:(?:el|la|una|un|the|a)\s+)?(?:provincia|ciudad|pueblo|isla|departamento|estado|region|capital|municipio|interior|norte|sur|este|oeste|oriente|occidente|centro|costa|afueras)\s+(?:de|del)\s+`;
+
+const MAX_LONG_ANSWER_WORDS = 40;
+/** Lo que dice que ese país es de antes, de otra persona o de paso, no donde vive. */
+const NOT_LIVING_THERE_RE =
+  /(?<![a-z0-9])(?:vine|vinimos|llegue|llegamos|emigre|mude|mudamos|naci|nacida|nacido|vivia|viviamos|antes|familia|hij[oa]s?|herman[oa]s?|madre|padre|viaje|viajar|vacaciones|visita|visitando|oper[a-z]*|estuve|ya\s+no|no\s+vivo|llevo|aqui|ahora)(?![a-z0-9])/;
+
+/**
+ * 2026-12-28 — La respuesta LARGA a nuestra pregunta del país que lo dice con todas
+ * las letras: «Te esccrubi desde una provincia de cuba es como decir una isla
+ * dibidida en areas» (Eulalia, conv 16304: con más de 8 palabras y la errata en
+ * «escribí» no la veía nadie, y la IA siguió 45 minutos). Solo «desde» + el sitio,
+ * sin matices, sin palabras de mudanza o de otra persona y sin otro sitio.
+ */
+function longCountryAnswerTerm(message: string, policy: ZonePolicy): string | null {
+  const text = normalizeText(message).replace(/¿[^?]*\?/g, ' ');
+  const words = text.split(/\s+/).filter((w) => w.length > 0);
+  if (words.length <= MAX_COUNTRY_ANSWER_WORDS || words.length > MAX_LONG_ANSWER_WORDS) return null;
+  if (NUANCE_RE.test(text) || NOT_LIVING_THERE_RE.test(text)) return null;
+  if (policy.allowlist && findCountryNames(message).some((iso) => zoneOfIso(iso, policy.allowlist!) !== 'out')) {
+    return null;
+  }
+  for (const raw of policy.countryRejectTerms) {
+    const t = normalizeText(raw);
+    if (!t || HOMONYMS_IN_ZONE.has(t) || DEMONYMS.has(t)) continue;
+    const re = new RegExp(`(?<![a-z0-9])desde\\s+(?:${SUBDIVISION})?(?:el\\s+|la\\s+)?${escapeRegex(t)}(?![a-z0-9])(?!\\s+de\\s)`);
+    if (re.test(text)) return t;
+  }
+  return null;
+}
+
+/** Provincias de España: «vivo en la provincia de Málaga» sí dice otro sitio. */
+const SPANISH_PROVINCES = [
+  'alava', 'albacete', 'alicante', 'almeria', 'asturias', 'avila', 'badajoz', 'barcelona', 'burgos', 'caceres',
+  'cadiz', 'cantabria', 'castellon', 'ciudad real', 'cordoba', 'coruna', 'cuenca', 'girona', 'gerona', 'granada',
+  'guadalajara', 'guipuzcoa', 'gipuzkoa', 'huelva', 'huesca', 'baleares', 'jaen', 'leon', 'lleida', 'lerida', 'lugo',
+  'madrid', 'malaga', 'murcia', 'navarra', 'ourense', 'orense', 'palencia', 'las palmas', 'pontevedra', 'rioja',
+  'salamanca', 'segovia', 'sevilla', 'soria', 'tarragona', 'tenerife', 'teruel', 'toledo', 'valencia', 'valladolid',
+  'vizcaya', 'bizkaia', 'zamora', 'zaragoza',
+];
+
+/** ¿La frase de residencia solo concreta una provincia, un municipio… sin país ni provincia española? */
+function namesOnlyASubdivision(message: string, policy: ZonePolicy): boolean {
+  const text = normalizeText(message);
+  if (findCountryNames(message).length > 0) return false;
+  if (findWholeWordTerm(text, SPANISH_PROVINCES)) return false;
+  if (policy.countryRejectTerms.length === 0) return false;
+  return RESIDENCE_LEADS.some((lead) =>
+    new RegExp(`${lead}\\s+(?:el\\s+|la\\s+|una?\\s+)?(?:provincia|municipio|departamento|pueblo|reparto)\\s+(?:de|del|llamad[oa])\\s`).test(text),
+  );
 }
 
 /**
@@ -745,7 +813,7 @@ function classifyResidenceStatement(message: string, terms: string[]): Residence
     if (!t || HOMONYMS_IN_ZONE.has(t)) continue;
     for (const lead of RESIDENCE_LEADS) {
       const re = new RegExp(
-        `${lead}\\s+(?:el\\s+|la\\s+|the\\s+)?${escapeRegex(t)}(?![a-z0-9])(?!\\s+de\\s)`,
+        `${lead}\\s+(?:${SUBDIVISION})?(?:el\\s+|la\\s+|the\\s+)?${escapeRegex(t)}(?![a-z0-9])(?!\\s+de\\s)`,
         'g',
       );
       const hits = (text.match(re) ?? []).length;

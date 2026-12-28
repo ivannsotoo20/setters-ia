@@ -182,11 +182,33 @@ export async function findSilentConversations(
     if (t > (lastReply.get(cid) ?? Number.NEGATIVE_INFINITY)) lastReply.set(cid, t);
   }
 
+  // 4. 2026-12-28 — Un turno que terminó bien sin mandar nada es la IA decidiendo no
+  //    contestar a un «gracias» (ver `isFarewellAcknowledgement`), no una IA muda.
+  const { data: quietRuns, error: quietErr } = await supabase
+    .from('pipeline_runs')
+    .select('conversation_id, started_at')
+    .in(
+      'conversation_id',
+      candidates.map((c) => Number(c.id)),
+    )
+    .eq('outcome', 'success')
+    .eq('splitter_parts', 0)
+    .gte('started_at', new Date(minLeadAt).toISOString());
+  if (quietErr) throw new Error(`silent-ai: pipeline_runs: ${quietErr.message}`);
+  const lastQuiet = new Map<number, number>();
+  for (const r of quietRuns ?? []) {
+    const cid = Number(r.conversation_id);
+    const t = Date.parse(String(r.started_at));
+    if (t > (lastQuiet.get(cid) ?? Number.NEGATIVE_INFINITY)) lastQuiet.set(cid, t);
+  }
+
   const silent: SilentConversation[] = [];
   for (const c of candidates) {
     const lead = lastLead.get(Number(c.id))!;
     const replyAt = lastReply.get(Number(c.id));
     if (replyAt != null && replyAt >= Date.parse(lead.sent_at)) continue;
+    const quietAt = lastQuiet.get(Number(c.id));
+    if (quietAt != null && quietAt >= Date.parse(lead.sent_at)) continue;
     silent.push({
       conversationId: Number(c.id),
       tenantId: Number(c.tenant_id),

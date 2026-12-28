@@ -179,7 +179,22 @@ describe('processDebounced — no contestar en una conversación cerrada', () =>
     expect(runPipelineMock.mock.calls[0]![1].allowSilentNoReply).toBe(true);
   });
 
-  it('con la conversación activa no', async () => {
+  it('con la conversación activa, solo si nos hemos despedido y manda un «gracias» (16408, 28-dic)', async () => {
+    runPipelineMock.mockResolvedValue(silentOutput('active'));
+    const { supabase, updates } = makeFakeSupabase('active');
+
+    const out = await processDebounced({ supabase, anthropic: {} as any }, 15128);
+
+    expect(runPipelineMock.mock.calls[0]![1].allowSilentNoReply).toBe(true);
+    expect(out.skipped).toBe(true);
+    expect(updates.filter((u) => u.table === 'conversations').some((u) => 'state' in u.payload)).toBe(false);
+  });
+
+  it('con la conversación activa y algo que contestar, no', async () => {
+    loadHistoryMock.mockResolvedValue([
+      { role: 'assistant', content: 'Cuídate' },
+      { role: 'user', content: 'Gracias, y qué ejercicios hago mientras?' },
+    ]);
     runPipelineMock.mockRejectedValue(new Error('Generator devolvió `message_raw` vacío'));
     const { supabase } = makeFakeSupabase('active');
 

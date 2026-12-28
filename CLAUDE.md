@@ -98,7 +98,7 @@ El motor soporta **varios proveedores BSP** en paralelo, decididos por `integrat
 
 | Proveedor | Firma | Mecanismo |
 |---|---|---|
-| **GHL** | ✅ Sí — **EN ENFORCE desde 2026-08-25** | Dos firmas en paralelo: `x-ghl-signature` (**Ed25519**, 64 bytes base64, clave pública universal de GHL — la vigente) y `x-wh-signature` (RSA-SHA256, **deprecada por GHL el 2026-09-01**). El verifier combinado (`apps/motor-agente/src/lib/webhook-verify-marketplace.ts`) prefiere Ed25519 > RSA > HMAC legado, discriminando por la forma del header. Claves públicas en `GHL_WEBHOOK_ED25519_PUBLIC_KEY_PEM` / `GHL_WEBHOOK_PUBLIC_KEY_PEM` (en el VPS van en UNA línea con `\n` literales; `env.ts` los convierte — el `env_file` de docker compose no admite multilínea). Verificado en producción: webhook real OK por ed25519 + request sin firma → 401. |
+| **GHL** | ✅ Sí — **EN ENFORCE desde 2026-08-25** | Dos firmas en paralelo: `x-ghl-signature` (**Ed25519**, 64 bytes base64, clave pública universal de GHL — la vigente) y `x-wh-signature` (RSA-SHA256, **deprecada por GHL el 2026-09-01**). El verifier combinado (`apps/motor-agente/src/lib/webhook-verify-marketplace.ts`) prefiere Ed25519 > RSA > HMAC legado, discriminando por la forma del header. Claves públicas en `GHL_WEBHOOK_ED25519_PUBLIC_KEY_PEM` / `GHL_WEBHOOK_PUBLIC_KEY_PEM` (en el VPS van en UNA línea con `\n` literales; `env.ts` los convierte — el `env_file` de docker compose no admite multilínea). Verificado en producción: webhook real OK por ed25519 + request sin firma → 401. **GHL rota la clave** (lo hizo el 2026-12-21 y dejó Instagram y Facebook a 401 una semana): `apps/motor-agente/src/lib/ghl-signing-keys.ts` pide a GHL la que nombra `X-GHL-Signature-Kid`, y cinco rechazos seguidos mandan un correo (`webhook-rejected-alert.ts`). |
 | **YCloud** | ✅ Sí | Header `YCloud-Signature: t=<unix_seconds>,s=<hmac_sha256_hex>`. Signed payload `{ts}.{rawBody}`. Secret se obtiene del panel YCloud (Retrieve a webhook endpoint API) y se guarda en `integration_accounts.webhook_secret`. Implementación: `apps/motor-agente/src/lib/webhook-verify.ts`. Modo configurable vía `YCLOUD_WEBHOOK_VERIFY_MODE=disabled\|warn\|enforce` (default `warn`). En `enforce`, requests sin firma o con firma inválida → 401. Tolerance default 300s anti-replay. Para el tenant 7 el endpoint se creó vía API el 2026-08-25 y el secret real ya está guardado; queda en `warn` hasta ver el primer webhook real verificado. |
 | **ManyChat** | ❌ No | ManyChat NO firma webhooks (verificado 2026-04-21). Protección única: token aleatorio en URL `/webhook/manychat/<tenant_token>`. Deuda asumida hasta que Pablo migre a YCloud / Meta Cloud / GHL (Fase 6). |
 
@@ -564,6 +564,16 @@ En `packages/agent-pipeline/src/pipeline.ts` (mira el estado del Generator, no e
 En `packages/agent-pipeline/src/pipeline.ts` (`isCallStep`, `callGateMiss`, `CallGateError`); config por tenant en `tenant_configs.lead_qualification.call_gate = { require_country, min_pain_months }` (`apps/motor-agente/src/lib/call-gate.ts`). Con cerrojo, la tool del Generator lleva `lead_country_iso`, `pain_duration_months` y `previous_episode`, la directiva runtime le dice al setter qué declarar, y un turno que lleva a la videollamada (fase 5-6, `qualified` o la URL del calendario) sin país de la lista blanca (salvo prefijo de zona) o con menos meses de dolor sin episodio anterior recibe UN reintento; si insiste, `CallGateError` y mismo aterrizaje que V21 (IA pausada + aviso, sin mensaje). Caso: Tania, meses de llamadas propuestas a quien no cualificaba por país o tiempo. Detalle en [`docs/knowledge/project_tania_ronda_2026-10-07.md`](docs/knowledge/project_tania_ronda_2026-10-07.md).
 
 Mismo día: el precio que el entrenador autoriza decir tal cual (`lead_qualification.allowed_price_text`) no lo quitan ni el guardrail 2 del Judge ni V11, y la CR2 del Core (v7) admite ese literal si lo define el coach; cualquier otra cifra sigue prohibida.
+
+2026-12-28: `previous_episode` solo cuenta con `previous_episode_quote`, la frase de la persona que lo cuenta. Si ha dicho que lo de antes no la limitaba, esa frase tiene que contar un episodio y manda el tiempo que ella dio (`describesPreviousEpisode`, `limitingPainMonths`). Caso real: conv 16401.
+
+### V24 — el criterio de zona no se cuenta (2026-12-28)
+
+`zoneCriteriaLeak` en `packages/agent-pipeline/src/turn-guards.ts`; config en `apps/motor-agente/src/lib/turn-guards-config.ts`, activa con `zone_allowlist`. Caza la lista de países (tres o más lugares) y el «por tu zona no puedo». Un reintento; si insiste, cierre literal de zona si la persona declaró vivir fuera, o se quitan esas frases. Si no queda nada, `ZoneLeakError`: IA pausada y aviso.
+
+### V25 — «eres una IA?» (2026-12-28)
+
+`identityQuestionIn` y `answersIdentity`, mismo fichero. Si lo preguntan y la respuesta no lo reconoce, sale el literal de `lead_qualification.identity_reply` (`{ trainer_name, es, pt, en, fr }`), sin reintento. Sin esa clave no actúa.
 
 ### Helper `detectAddressing` compartido
 

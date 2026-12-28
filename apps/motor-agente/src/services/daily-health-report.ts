@@ -40,6 +40,12 @@ export interface DailyHealthMetrics {
   okCalls: number;
   realUsd: number;
   simUsd: number;
+  /**
+   * 2026-12-28 — Canales que recibían mensajes cada día y llevan 24 h sin ninguno.
+   * Del 21 al 28-dic GoHighLevel cambió su clave de firma, el motor rechazó todo
+   * Instagram y Facebook, y el parte dijo «todo en orden» (o no salió).
+   */
+  muteChannels?: MuteChannel[];
   /** Media diaria de gasto real de los 7 días anteriores; null sin historia. */
   avgRealUsd7d: number | null;
   /**
@@ -47,6 +53,56 @@ export interface DailyHealthMetrics {
    * su tráfico lo paga la clave de la plataforma. null en el caso normal.
    */
   platformKeySince?: string | null;
+}
+
+export interface MuteChannel {
+  channelId: number;
+  label: string;
+  /** Mensajes de personas al día, media de los 7 días anteriores. */
+  avgPerDay: number;
+}
+
+/** Por debajo de esto, un día a cero es normal (el WhatsApp de Tania ronda los 5). */
+const MUTE_MIN_AVG_PER_DAY = 10;
+const MUTE_MIN_ACTIVE_DAYS = 5;
+
+const CHANNEL_LABELS: Record<string, string> = {
+  instagram_dm: 'Instagram',
+  facebook_messenger: 'Facebook',
+  whatsapp: 'WhatsApp',
+};
+
+/**
+ * Canales mudos: cero mensajes de personas en 24 h cuando la semana anterior
+ * tuvieron al menos 10 al día de media y movimiento 5 días o más.
+ */
+export function findMuteChannels(
+  messages: ReadonlyArray<{ tenantId: number; channelId: number; sentAtMs: number }>,
+  nowMs: number,
+  labelOf: (channelId: number) => string,
+): Map<number, MuteChannel[]> {
+  const stats = new Map<string, { tenantId: number; channelId: number; today: number; prev: number; days: Set<number> }>();
+  for (const m of messages) {
+    const age = nowMs - m.sentAtMs;
+    if (age < 0 || age >= 8 * DAY_MS) continue;
+    const key = `${m.tenantId}:${m.channelId}`;
+    let s = stats.get(key);
+    if (!s) stats.set(key, (s = { tenantId: m.tenantId, channelId: m.channelId, today: 0, prev: 0, days: new Set() }));
+    if (age < DAY_MS) s.today++;
+    else {
+      s.prev++;
+      s.days.add(Math.floor(age / DAY_MS));
+    }
+  }
+  const out = new Map<number, MuteChannel[]>();
+  for (const s of stats.values()) {
+    const avg = s.prev / 7;
+    if (s.today > 0 || avg < MUTE_MIN_AVG_PER_DAY || s.days.size < MUTE_MIN_ACTIVE_DAYS) continue;
+    const list = out.get(s.tenantId) ?? [];
+    list.push({ channelId: s.channelId, label: labelOf(s.channelId), avgPerDay: Math.round(avg) });
+    out.set(s.tenantId, list);
+  }
+  return out;
 }
 
 export interface DailyHealthVerdict {
@@ -75,6 +131,11 @@ export function dailyHealthNotes(m: DailyHealthMetrics): string[] {
 /** Lo que hay que revisar. Sin hallazgos, todo en orden. */
 export function evaluateDailyHealth(m: DailyHealthMetrics): DailyHealthVerdict {
   const findings: string[] = [];
+  for (const c of m.muteChannels ?? []) {
+    findings.push(
+      `${c.label} lleva 24 h sin recibir ningún mensaje, cuando la semana anterior entraban unos ${c.avgPerDay} al día. Puede que no estén llegando al motor: revisa la conexión y los avisos de mensajes rechazados.`,
+    );
+  }
   if (m.noCreditCalls > 0) {
     findings.push(
       `La clave de Anthropic se quedó sin saldo: ${m.noCreditCalls} llamadas rechazadas. Hay que recargar.`,
@@ -135,6 +196,56 @@ async function parkedKeys(supabase: SupabaseClient): Promise<Array<{ tenant_id: 
   return data as Array<{ tenant_id: unknown; parked_at: unknown }>;
 }
 
+async function muteChannels(supabase: SupabaseClient, nowMs: number): Promise<Map<number, MuteChannel[]>> {
+  const msgs = await paged<{ tenant_id: unknown; conversation_id: unknown; sent_at: string }>(
+    (from, to) =>
+      supabase
+        .from('conversation_messages')
+        .select('tenant_id, conversation_id, sent_at')
+        .eq('source', 'lead')
+        .gte('sent_at', new Date(nowMs - 8 * DAY_MS).toISOString())
+        .order('id', { ascending: true })
+        .range(from, to),
+    'mensajes por canal',
+  );
+  if (msgs.length === 0) return new Map();
+  const convIds = [...new Set(msgs.map((m) => Number(m.conversation_id)))];
+  const channelOf = new Map<number, number>();
+  // De 200 en 200: la lista de ids va en la URL.
+  for (let i = 0; i < convIds.length; i += 200) {
+    const { data, error } = await supabase
+      .from('conversations')
+      .select('id, channel_id')
+      .in('id', convIds.slice(i, i + 200));
+    if (error) throw new Error(`daily-health: canales: ${error.message}`);
+    for (const c of (data ?? []) as Array<{ id: unknown; channel_id: unknown }>) {
+      channelOf.set(Number(c.id), Number(c.channel_id));
+    }
+  }
+  const { data: channels, error: chErr } = await supabase
+    .from('channels')
+    .select('id, channel_type')
+    .in('id', [...new Set(channelOf.values())]);
+  if (chErr) throw new Error(`daily-health: canales: ${chErr.message}`);
+  const labels = new Map(
+    ((channels ?? []) as Array<{ id: unknown; channel_type: unknown }>).map((c) => [
+      Number(c.id),
+      CHANNEL_LABELS[String(c.channel_type)] ?? String(c.channel_type),
+    ]),
+  );
+  return findMuteChannels(
+    msgs
+      .filter((m) => channelOf.has(Number(m.conversation_id)))
+      .map((m) => ({
+        tenantId: Number(m.tenant_id),
+        channelId: channelOf.get(Number(m.conversation_id))!,
+        sentAtMs: Date.parse(m.sent_at),
+      })),
+    nowMs,
+    (id) => labels.get(id) ?? `El canal ${id}`,
+  );
+}
+
 export async function collectDailyHealth(
   supabase: SupabaseClient,
   now: Date = new Date(),
@@ -143,7 +254,7 @@ export async function collectDailyHealth(
   const dayAgo = new Date(nowMs - DAY_MS).toISOString();
   const weekAgo = new Date(nowMs - 8 * DAY_MS).toISOString();
 
-  const [runs, calls, leadMsgs, events, silent, parked] = await Promise.all([
+  const [runs, calls, leadMsgs, events, silent, parked, mute] = await Promise.all([
     paged<{ tenant_id: unknown; outcome: unknown; error_message: unknown }>(
       (from, to) =>
         supabase
@@ -190,6 +301,7 @@ export async function collectDailyHealth(
     findSilentConversations({ supabase: supabase as never, now: () => now, lookbackHours: 24 }),
     // Solo la fecha de aparcado: el blob cifrado no sale de la BD.
     parkedKeys(supabase),
+    muteChannels(supabase, nowMs),
   ]);
 
   const byTenant = new Map<number, DailyHealthMetrics>();
@@ -266,10 +378,12 @@ export async function collectDailyHealth(
     if (m && typeof p.parked_at === 'string' && p.parked_at) m.platformKeySince = p.parked_at;
   }
 
+  for (const [tenantId, channels] of mute) get(tenantId).muteChannels = channels;
+
   return [...byTenant.values()].filter(
     // Mensajes sin turnos no cuentan como actividad: es un tenant con la IA
     // apagada o sin integración, y no hay nada que vigilar.
-    (m) => m.turns > 0 || m.okCalls > 0 || m.noCreditCalls > 0 || m.simUsd > 0 || m.waitingNow > 0,
+    (m) => (m.muteChannels?.length ?? 0) > 0 || m.turns > 0 || m.okCalls > 0 || m.noCreditCalls > 0 || m.simUsd > 0 || m.waitingNow > 0,
   );
 }
 

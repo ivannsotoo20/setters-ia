@@ -238,8 +238,11 @@ const CALL_GATE_PROPERTIES = {
   pain_duration_months: {
     type: 'number',
     description:
-      'Desde hace cuántos meses tiene el dolor por el que escribe, según lo que ella ha dicho (o su ' +
-      'formulario): 2 semanas = 0.5, "desde marzo" = los meses que van, "más de 3 años" = 36. ' +
+      'Desde hace cuántos meses tiene el dolor que hoy la limita y para el que pide ayuda, según lo ' +
+      'que ella ha dicho (o su formulario): 2 semanas = 0.5, "desde marzo" = los meses que van, "más ' +
+      'de 3 años" = 36. Si nombra dos cosas con tiempos distintos, cuenta la que hoy la limita: ' +
+      'pierna que le duele desde hace un mes y espalda con rigidez de siempre que le dejaba hacer de ' +
+      'todo = 1. Un diagnóstico antiguo no es tiempo con dolor. ' +
       'Rellénalo en CADA turno en que lo sepas. Si solo ha dicho algo vago ("hace tiempo", "unos ' +
       'meses"), omítelo: aún no lo sabes.',
     minimum: 0,
@@ -247,8 +250,16 @@ const CALL_GATE_PROPERTIES = {
   previous_episode: {
     type: 'boolean',
     description:
-      'true si ella ha descrito un episodio ANTERIOR del mismo dolor, antes de la crisis actual ' +
-      '(por ejemplo, "ya me pasó hace dos años"). Omítelo si no lo ha contado.',
+      'true si ella ha descrito un episodio ANTERIOR del mismo dolor que hoy la limita, antes de la ' +
+      'crisis actual (por ejemplo, "ya me pasó hace dos años y estuve un mes sin poder andar"). ' +
+      'Rigidez o cansancio que no le impedían hacer nada no es un episodio. Omítelo si no lo ha contado.',
+  },
+  previous_episode_quote: {
+    type: 'string',
+    description:
+      'Solo con previous_episode=true: la frase de ella que cuenta ese episodio (cuándo fue, cuánto le ' +
+      'duró o qué no podía hacer), copiada de sus mensajes o de su formulario.',
+    maxLength: 200,
   },
 } as const;
 

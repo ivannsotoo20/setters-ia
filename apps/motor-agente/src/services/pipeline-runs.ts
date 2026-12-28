@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   CALL_GATE_ERROR_PREFIX,
+  ZONE_LEAK_ERROR_PREFIX,
   ZONE_CLOSE_ERROR_PREFIX,
   type PipelineOutput,
   type PipelineStageMetric,
@@ -181,6 +182,8 @@ export function classifyPipelineError(err: unknown): Exclude<PipelineRunOutcome,
   if (msg.startsWith(ZONE_CLOSE_ERROR_PREFIX)) return 'validator_error';
   // V22 (cerrojo de la videollamada): igual.
   if (msg.startsWith(CALL_GATE_ERROR_PREFIX)) return 'validator_error';
+  // V24 (criterio de zona): igual.
+  if (msg.startsWith(ZONE_LEAK_ERROR_PREFIX)) return 'validator_error';
   return 'pipeline_error';
 }
 

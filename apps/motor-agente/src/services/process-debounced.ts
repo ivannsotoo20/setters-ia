@@ -9,7 +9,10 @@ import {
   CALL_GATE_ERROR_PREFIX,
   ZoneCloseError,
   ZONE_CLOSE_ERROR_PREFIX,
+  ZoneLeakError,
+  ZONE_LEAK_ERROR_PREFIX,
 } from '@fyzon/agent-pipeline';
+import { buildZoneGuard, parseIdentityReply } from '../lib/turn-guards-config.js';
 import { env } from '../config/env.js';
 import { isAiPausedFromDb } from '../lib/ai-pause.js';
 import { getAnthropicForTenant } from '../lib/anthropic.js';
@@ -55,6 +58,7 @@ import {
   detectConfusion,
   detectRepeatedOpener,
   dropRepeatedBubbles,
+  isFarewellAcknowledgement,
   parseConfusionMovesOn,
   parseDropRepeatedBubbles,
 } from '../lib/turn-context.js';
@@ -858,7 +862,15 @@ export async function processDebounced(
         // 2026-11-12 — Conversación cerrada (despedida hecha, descalificada…): si
         // el modelo decide no contestar, es la respuesta correcta y no un error
         // que reintentar. Ver el paso 7.3.
-        allowSilentNoReply: String(conv.state ?? 'active') !== 'active',
+        // 2026-12-28 — También en una abierta si nos hemos despedido y solo manda un
+        // 🙏 o un «gracias» (Homero, conv 16408: seis reintentos y un correo).
+        allowSilentNoReply:
+          String(conv.state ?? 'active') !== 'active' ||
+          isFarewellAcknowledgement(recentLeadMessages.map((m) => m.content), lastAiMessage),
+        // 2026-12-28 — V24: el criterio de zona no se cuenta. V25: a «eres una IA?»
+        // contesta la frase de la entrenadora.
+        zoneGuard: buildZoneGuard(zonePolicy),
+        identity: parseIdentityReply(leadQualification),
         // 2026-11-04 — idioma de la persona: los reintentos de V23 y D2 no exigen castellano.
         leadLanguage,
         // Precio autorizado por la entrenadora: el Judge y V11 no lo quitan.
@@ -900,11 +912,9 @@ export async function processDebounced(
     // se avisa a la entrenadora, sin mandarle nada a la persona.
     // V22 (cerrojo de la videollamada) igual: el modelo insistió en proponer la
     // llamada sin los datos o a quien no cualifica. Mismo aterrizaje.
-    const zoneFailureRule = zoneRejected
-      ? zoneCloseFailureRule(err)
-      : callGate
-        ? callGateFailureRule(err)
-        : null;
+    const zoneFailureRule =
+      zoneLeakFailureRule(err) ??
+      (zoneRejected ? zoneCloseFailureRule(err) : callGate ? callGateFailureRule(err) : null);
     if (zoneFailureRule) {
       await landZoneCloseFailure({
         supabase,
@@ -933,7 +943,10 @@ export async function processDebounced(
           zoneFailureRule === 'V22'
             ? 'cerrojo de la videollamada: el turno la proponía sin cualificar tras el reintento; ' +
               'IA pausada y aviso a la entrenadora, sin mensaje a la persona'
-            : 'zona: la persona no cualifica por residencia y el turno no cerró tras el reintento; ' +
+            : zoneFailureRule === 'V24'
+              ? 'criterio de zona: el turno contaba con qué países se trabaja y no quedaba nada que ' +
+                'enviar tras el reintento; IA pausada y aviso a la entrenadora, sin mensaje a la persona'
+              : 'zona: la persona no cualifica por residencia y el turno no cerró tras el reintento; ' +
               'IA pausada y aviso a la entrenadora, sin mensaje a la persona',
       };
     }
@@ -1484,6 +1497,18 @@ export function callGateFailureRule(err: unknown): 'V22' | null {
   return null;
 }
 
+/** V24: el turno enseñaba el criterio de zona y no quedaba nada que enviar. */
+export function zoneLeakFailureRule(err: unknown): 'V24' | null {
+  if (err instanceof ZoneLeakError) return 'V24';
+  if (err instanceof Error && err.message.startsWith(ZONE_LEAK_ERROR_PREFIX)) return 'V24';
+  return null;
+}
+
+/** Causa del aviso cuando el criterio de zona tumba el turno. */
+export const ZONE_LEAK_FAILURE_CAUSE =
+  'La IA iba a contarle con qué países trabajas y no supo contestar sin decirlo. Está pausada y en ' +
+  'este turno no se le ha enviado nada: contéstale tú.';
+
 /** Causa del aviso cuando el cerrojo de la videollamada tumba el turno. */
 export const CALL_GATE_FAILURE_CAUSE =
   'La IA iba a proponerle la videollamada (o mandarle el enlace) sin saber dónde vive o desde ' +
@@ -1523,7 +1548,7 @@ export async function landZoneCloseFailure(args: {
   lead: { id: number; firstName: string | null; phone: string | null };
   channelType: 'whatsapp' | 'instagram' | 'facebook';
   correlationId?: string;
-  ruleId: 'V20' | 'V21' | 'V22';
+  ruleId: 'V20' | 'V21' | 'V22' | 'V24';
 }): Promise<void> {
   const { supabase, tenantId, conversationId, lead } = args;
   const what =
@@ -1531,7 +1556,9 @@ export async function landZoneCloseFailure(args: {
       ? 'no cerró'
       : args.ruleId === 'V22'
         ? 'proponía la videollamada sin cualificar'
-        : 'insistió en el enlace';
+        : args.ruleId === 'V24'
+          ? 'contaba el criterio de zona'
+          : 'insistió en el enlace';
   console.warn(
     `[zone] conv=${conversationId} ${args.ruleId}: turno tumbado (${what}) → IA pausada + aviso a la entrenadora`,
   );
@@ -1566,7 +1593,12 @@ export async function landZoneCloseFailure(args: {
         conversation_id: conversationId,
         channel_type: args.channelType,
         correlation_id: args.correlationId,
-        handoff_cause: args.ruleId === 'V22' ? CALL_GATE_FAILURE_CAUSE : ZONE_CLOSE_FAILURE_CAUSE,
+        handoff_cause:
+          args.ruleId === 'V22'
+            ? CALL_GATE_FAILURE_CAUSE
+            : args.ruleId === 'V24'
+              ? ZONE_LEAK_FAILURE_CAUSE
+              : ZONE_CLOSE_FAILURE_CAUSE,
       },
     });
     if (!enqueueRes.ok) {

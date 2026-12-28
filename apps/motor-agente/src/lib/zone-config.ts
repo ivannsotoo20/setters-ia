@@ -268,5 +268,10 @@ export function countryNameEs(iso: string): string {
   return pretty[first] ?? first.replace(/\b\p{L}/gu, (c) => c.toUpperCase());
 }
 
+/** Todos los nombres con los que se escribe un país («Estados Unidos», «EEUU», «USA»…). */
+export function countryNameVariants(iso: string): readonly string[] {
+  return COUNTRY_NAMES[iso.toUpperCase()] ?? [];
+}
+
 /** Solo para tests. */
 export const __TEST_COUNTRY_NAMES = COUNTRY_NAMES;

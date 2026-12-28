@@ -77,9 +77,10 @@ export function renderCallGateBlock(gate: CallGate | undefined): string | null {
   }
   if (gate.minPainMonths != null) {
     needs.push(
-      `**desde cuándo le duele** (rellena \`pain_duration_months\`; con menos de ${gate.minPainMonths} ` +
-        'meses solo va a videollamada si ha descrito un episodio anterior del mismo dolor, y entonces ' +
-        'marcas `previous_episode`)',
+      `**desde cuándo le duele lo que hoy la limita** (rellena \`pain_duration_months\` con ese dolor, ` +
+        `no con otras molestias más antiguas; con menos de ${gate.minPainMonths} meses solo va a ` +
+        'videollamada si ha descrito un episodio anterior del mismo dolor, y entonces marcas ' +
+        '`previous_episode` y copias su frase en `previous_episode_quote`)',
     );
   }
   if (needs.length === 0) return null;

@@ -437,6 +437,11 @@ const GUARD_TITLES: Record<string, (p: Record<string, unknown>) => { label: stri
     label: 'Sin saldo',
     subject: 'Sin saldo en Anthropic: la IA no está contestando',
   }),
+  // 2026-12-28 (services/webhook-rejected-alert.ts).
+  ghl_webhook_rejected: () => ({
+    label: 'Mensajes rechazados',
+    subject: 'La IA no recibe Instagram ni Facebook: firma de GoHighLevel rechazada',
+  }),
 };
 
 /**

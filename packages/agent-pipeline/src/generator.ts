@@ -380,5 +380,9 @@ export function validateSetterOutput(
         ? r.pain_duration_months
         : undefined,
     previous_episode: typeof r.previous_episode === 'boolean' ? r.previous_episode : undefined,
+    previous_episode_quote:
+      typeof r.previous_episode_quote === 'string' && r.previous_episode_quote.trim()
+        ? r.previous_episode_quote.trim()
+        : undefined,
   };
 }

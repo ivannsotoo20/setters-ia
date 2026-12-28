@@ -135,7 +135,14 @@ describe('handleDebounceFailure sin saldo', () => {
     const tables: Tables = { conversations: [{ id: 16000, tenant_id: 7 }], notification_events: [] };
     const deps = { redis: makeRedis(), supabase: makeDb(tables) as never, log };
     const outcomes = [];
-    for (let i = 0; i < 6; i++) outcomes.push(await handleDebounceFailure(deps, 16000, new Error(NO_CREDIT_MSG)));
+    // La BD de prueba fecha los avisos en NOW: el reloj va con ella. Con el reloj
+    // real, el test empezó a fallar solo al día siguiente de escribirlo.
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    try {
+      for (let i = 0; i < 6; i++) outcomes.push(await handleDebounceFailure(deps, 16000, new Error(NO_CREDIT_MSG)));
+    } finally {
+      vi.useRealTimers();
+    }
     expect(outcomes.at(-1)!.action).toBe('abandoned');
     expect(kinds(tables)).toEqual([NO_CREDIT_EVENT_KIND]);
   });
