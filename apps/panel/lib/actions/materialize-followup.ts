@@ -104,8 +104,12 @@ export async function materializeFollowupSequenceForConv(
     .eq('id', conversationId)
     .maybeSingle();
   if (!conv) return { ok: false, error: 'conversación no encontrada' };
-  if (Number(conv.tenant_id) !== eff.tenantId && !eff.isAgencyAdmin) {
-    return { ok: false, error: 'forbidden — wrong tenant' };
+  if (Number(conv.tenant_id) !== eff.tenantId) {
+    if (!eff.isAgencyAdmin) return { ok: false, error: 'forbidden — wrong tenant' };
+    // 2026-12-28 — La config de arriba es la de `eff.tenantId`. Un agency admin que
+    // abre el chat de otra cuenta sin entrar en ella (p. ej. desde el enlace de un
+    // aviso) le programaba a esa persona los seguimientos de la suya.
+    return { ok: true, data: { materialized: 0, reason: 'conversación de otra cuenta' } };
   }
   if (conv.state !== 'active') {
     return { ok: true, data: { materialized: 0, reason: 'conv no activa' } };
