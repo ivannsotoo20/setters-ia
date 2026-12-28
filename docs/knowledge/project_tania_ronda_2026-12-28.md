@@ -47,10 +47,15 @@ bd96d485). Falta verlos en conversaciones reales antes de decir «corregido».
 - `cargar-v36.mjs --rollback` vuelve al v34 y quita `identity_reply`. Las versiones en portugués, inglés y
   francés son nuestras: falta que Tania las valide.
 - Lo escrito hace más de 24 h se guarda y no se contesta solo (ventana de Meta): va a mano.
-- **A Tania no le llega ningún aviso.** Su `trainer_preferences` no tiene `trainerEmail`, así que los handoff (87
-  desde octubre), las citas y los descartes salen `skipped`. Preparado y sin desplegar: su correo, suscripción solo
-  a `handoff` y el aviso de chats sin respuesta a los 60 min (`trainer-unanswered-alert.ts`).
-- **Avisos de cita repetidos.** `calendar-sync` encoló 1.189 `appointment_booked` para 22 citas. Hasta arreglarlo,
-  no suscribirla a ese aviso.
+- **Avisos a Tania, ACTIVADOS el 28-dic a las 17:16 UTC** (`9c47bd5`, OK de Iván). Hasta ese día no le llegaba
+  ninguno: su `trainer_preferences` no tenía `trainerEmail` y todo salía `skipped`. Ahora tiene su correo, la
+  suscripción solo a `handoff` y el aviso de chats sin respuesta a los 60 min (`trainer-unanswered-alert.ts`). El
+  primero se entregó a las 17:17 UTC. Se quita borrando esas tres claves.
+- **Avisos de cita repetidos (sin arreglar).** `calendar-sync` pide a GHL las citas desde hace 3 días y GHL devuelve
+  también las de unas horas antes; las nuestras se buscan con `start_at >= startIso` exacto, así que en ese hueco la
+  cita parece nueva y se aplica otra vez en cada tick, unas 8 h. Resultado: 1.189 `appointment_booked` para unas
+  pocas decenas de citas, sin mensajes a la persona (el freno `past` los para). Hasta arreglarlo, no suscribirla a
+  ese aviso.
+- El correo de `handoff` dice «Handoff a humano» y «Causa: (no especificada)»: pendiente de escribirlo en llano.
 - La 16401 contó hormigueo, menos fuerza y atrofia del glúteo, y la IA contestó «me quedo tranquila con eso».
   Sin corregir en esta ronda.
