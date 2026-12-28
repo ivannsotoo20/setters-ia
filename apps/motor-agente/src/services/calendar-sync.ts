@@ -16,8 +16,8 @@
  *     2. Cita nueva para nosotros → matchea al lead y la aplica como
  *        `AppointmentCreate` (applier: F7 + handoff A + IA pausada) y avisa a la
  *        entrenadora (email `appointment_booked`), igual que el webhook.
- *     3. Cita conocida con otro estado → `AppointmentUpdate` (cancelada → revoca
- *        el handoff A para que la persona pueda reagendar).
+ *     3. Cita conocida con otro estado, fecha o calendario → `AppointmentUpdate`
+ *        (cancelada → revoca el handoff A para que la persona pueda reagendar).
  *     4. Cita conocida sin lead → se reintenta el match (el lead puede haber
  *        aparecido después de la reserva).
  *     5. Cita que teníamos en la ventana y GHL ya no devuelve → `AppointmentDelete`
@@ -83,6 +83,7 @@ interface CalendarAccountRow {
 
 interface KnownAppointmentRow {
   id: number;
+  calendar_account_id: number;
   external_appointment_id: string;
   external_contact_id: string | null;
   appointment_status: string;
@@ -94,6 +95,9 @@ interface KnownAppointmentRow {
   end_at: string;
 }
 
+const KNOWN_COLUMNS =
+  'id, calendar_account_id, external_appointment_id, external_contact_id, appointment_status, lead_id, conversation_id, match_method, match_confidence, start_at, end_at';
+const ID_LOOKUP_CHUNK = 100;
 const DEFAULT_DAYS_BACK = 3;
 const DEFAULT_DAYS_FORWARD = 60;
 
@@ -206,9 +210,7 @@ async function syncOneCalendar(args: {
   // 3. Lo que sabemos nosotros de esa ventana.
   const { data: knownRaw, error: knownErr } = await supabase
     .from('calendar_appointments')
-    .select(
-      'id, external_appointment_id, external_contact_id, appointment_status, lead_id, conversation_id, match_method, match_confidence, start_at, end_at',
-    )
+    .select(KNOWN_COLUMNS)
     .eq('tenant_id', tenantId)
     .eq('calendar_account_id', calendar.id)
     .gte('start_at', startIso)
@@ -219,11 +221,30 @@ async function syncOneCalendar(args: {
     known.set(String(row.external_appointment_id), row);
   }
 
+  // 3b. Lo que GHL devuelve y no está en esa ventana se busca por su id antes de
+  //     darlo por nuevo. GHL redondea la ventana a días enteros: tres días después
+  //     de cada cita, desde su hora hasta medianoche, la seguía devolviendo y aquí ya
+  //     no salía, así que se aplicaba y se avisaba otra vez en cada tick (2026-12-28).
+  //     Va aparte de `known` para que la reconciliación mire solo la ventana.
+  const outside = new Map<string, KnownAppointmentRow>();
+  const missing = appointments.map((a) => a.id).filter((id) => !known.has(id));
+  for (let i = 0; i < missing.length; i += ID_LOOKUP_CHUNK) {
+    const { data, error } = await supabase
+      .from('calendar_appointments')
+      .select(KNOWN_COLUMNS)
+      .eq('tenant_id', tenantId)
+      .in('external_appointment_id', missing.slice(i, i + ID_LOOKUP_CHUNK));
+    if (error) throw new Error(`calendar_appointments by id: ${error.message}`);
+    for (const row of (data ?? []) as unknown as KnownAppointmentRow[]) {
+      outside.set(String(row.external_appointment_id), row);
+    }
+  }
+
   const seen = new Set<string>();
   for (const appointment of appointments) {
     seen.add(appointment.id);
     const status = normalizeStatus(appointment.appointmentStatus);
-    const existing = known.get(appointment.id);
+    const existing = known.get(appointment.id) ?? outside.get(appointment.id);
 
     try {
       if (!existing) {
@@ -298,8 +319,11 @@ async function syncOneCalendar(args: {
         }
       }
 
-      if (knownStatus !== status) {
-        // 4c. Cambió el estado (confirmada, cancelada, no-show…).
+      const moved =
+        Date.parse(existing.start_at) !== Date.parse(appointment.startTime) ||
+        (outside.has(appointment.id) && Number(existing.calendar_account_id) !== calendar.id);
+      if (knownStatus !== status || moved) {
+        // 4c. Cambió el estado (confirmada, cancelada, no-show…), la fecha o el calendario.
         await applyAppointmentToConversation({
           supabase,
           tenantId,
@@ -311,8 +335,8 @@ async function syncOneCalendar(args: {
         });
         result.updated += 1;
         log.info(
-          { tenantId, appointmentId: appointment.id, from: knownStatus, to: status },
-          'calendar-sync: estado de cita actualizado',
+          { tenantId, appointmentId: appointment.id, from: knownStatus, to: status, moved },
+          'calendar-sync: cita actualizada',
         );
       }
     } catch (err) {

@@ -51,11 +51,11 @@ bd96d485). Falta verlos en conversaciones reales antes de decir «corregido».
   ninguno: su `trainer_preferences` no tenía `trainerEmail` y todo salía `skipped`. Ahora tiene su correo, la
   suscripción solo a `handoff` y el aviso de chats sin respuesta a los 60 min (`trainer-unanswered-alert.ts`). El
   primero se entregó a las 17:17 UTC. Se quita borrando esas tres claves.
-- **Avisos de cita repetidos (sin arreglar).** `calendar-sync` pide a GHL las citas desde hace 3 días y GHL devuelve
-  también las de unas horas antes; las nuestras se buscan con `start_at >= startIso` exacto, así que en ese hueco la
-  cita parece nueva y se aplica otra vez en cada tick, unas 8 h. Resultado: 1.189 `appointment_booked` para unas
-  pocas decenas de citas, sin mensajes a la persona (el freno `past` los para). Hasta arreglarlo, no suscribirla a
-  ese aviso.
+- **Avisos de cita repetidos (arreglado el 28-dic).** GHL redondea la ventana a días enteros y devolvía cada cita
+  hasta la medianoche del tercer día; las nuestras se buscaban con `start_at >= startIso` exacto, así que en ese
+  hueco parecía nueva y se aplicaba y avisaba en cada tick: 1.155 de los 1.189 `appointment_booked`, sin mensajes
+  a la persona. `calendar-sync` busca ahora por id lo que no está en la ventana y actualiza las citas que cambian
+  de fecha o de calendario. Tania sigue sin suscripción a ese aviso (decisión de Iván).
 - El correo de `handoff` dice «Handoff a humano» y «Causa: (no especificada)»: pendiente de escribirlo en llano.
 - La 16401 contó hormigueo, menos fuerza y atrofia del glúteo, y la IA contestó «me quedo tranquila con eso».
   Sin corregir en esta ronda.

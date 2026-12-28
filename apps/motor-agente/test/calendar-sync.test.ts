@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import type { GhlAppointment } from '@fyzon/ghl-client';
 
 /**
@@ -56,14 +56,20 @@ function appt(id: string, status: GhlAppointment['appointmentStatus'] = 'confirm
   };
 }
 
+/** Respeta los filtros de fecha y de id: el fallo del 2026-12-28 vivía ahí. */
 function makeSupabase(knownRows: Array<Record<string, unknown>>) {
   return {
     from(table: string) {
+      const filters: Array<(r: any) => boolean> = [];
       const builder: any = {
         select: () => builder,
-        eq: () => builder,
-        gte: () => builder,
-        lte: () => builder,
+        eq: (col: string, v: unknown) => {
+          if (col === 'calendar_account_id') filters.push((r) => (r[col] ?? v) === v);
+          return builder;
+        },
+        gte: (col: string, v: string) => (filters.push((r) => Date.parse(r[col]) >= Date.parse(v)), builder),
+        lte: (col: string, v: string) => (filters.push((r) => Date.parse(r[col]) <= Date.parse(v)), builder),
+        in: (col: string, vs: string[]) => (filters.push((r) => vs.includes(r[col])), builder),
         then: undefined,
       };
       if (table === 'calendar_accounts') {
@@ -72,7 +78,8 @@ function makeSupabase(knownRows: Array<Record<string, unknown>>) {
         return builder;
       }
       if (table === 'calendar_appointments') {
-        builder.then = (resolve: (v: unknown) => void) => resolve({ data: knownRows, error: null });
+        builder.then = (resolve: (v: unknown) => void) => 
+          resolve({ data: knownRows.filter((r) => filters.every((f) => f(r))), error: null });
         return builder;
       }
       throw new Error(`fake supabase: tabla inesperada ${table}`);
@@ -98,6 +105,85 @@ function reset() {
 }
 
 describe('syncCalendarAppointments', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-09-14T08:00:00Z') });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** La cita A1 (15-sep 10:00Z) tal y como la guardamos. */
+  const stored = (over: Record<string, unknown> = {}) => ({
+    id: 10,
+    calendar_account_id: 3,
+    external_appointment_id: 'A1',
+    external_contact_id: 'contact_A1',
+    appointment_status: 'confirmed',
+    lead_id: 501,
+    conversation_id: 9001,
+    match_method: 'phone',
+    match_confidence: 80,
+    start_at: '2026-09-15T10:00:00.000Z',
+    end_at: '2026-09-15T10:30:00.000Z',
+    ...over,
+  });
+
+  it('una cita que sale de nuestra ventana y GHL sigue devolviendo no se repite', async () => {
+    // Tres días después, entre la hora de la cita y la medianoche.
+    for (const now of ['2026-09-18T10:10:00Z', '2026-09-18T21:50:00Z']) {
+      reset();
+      const r = await syncCalendarAppointments({
+        supabase: makeSupabase([stored()]),
+        log,
+        now: new Date(now),
+        ghlClientFactory: async () => makeGhl([appt('A1')]),
+      });
+      expect(r).toMatchObject({ fetched: 1, created: 0, updated: 0, cancelled: 0, errors: [] });
+      expect(applyMock).not.toHaveBeenCalled();
+      expect(enqueueMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('una cita cambiada de fecha se actualiza, también si la fecha vieja ya salió de la ventana', async () => {
+    for (const start_at of ['2026-09-16T10:00:00.000Z', '2026-08-01T10:00:00.000Z']) {
+      reset();
+      const r = await syncCalendarAppointments({
+        supabase: makeSupabase([stored({ start_at })]),
+        log,
+        ghlClientFactory: async () => makeGhl([appt('A1')]),
+      });
+      expect(r).toMatchObject({ created: 0, updated: 1, cancelled: 0, errors: [] });
+      const call = applyMock.mock.calls[0]![0] as any;
+      expect(call.eventType).toBe('AppointmentUpdate');
+      expect(call.appointment.startTime).toBe('2026-09-15T10:00:00.000Z');
+      expect(call.match.conversationId).toBe(9001);
+      expect(enqueueMock).not.toHaveBeenCalled();
+    }
+  });
+
+  it('una cita pasada a otro calendario se actualiza a ese calendario, sin avisar otra vez', async () => {
+    reset();
+    const r = await syncCalendarAppointments({
+      supabase: makeSupabase([stored({ calendar_account_id: 4 })]),
+      log,
+      ghlClientFactory: async () => makeGhl([appt('A1')]),
+    });
+    expect(r).toMatchObject({ created: 0, updated: 1, cancelled: 0, errors: [] });
+    expect((applyMock.mock.calls[0]![0] as any).calendarAccountId).toBe(3);
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it('la misma fecha escrita con otra zona no cuenta como cambio', async () => {
+    reset();
+    const r = await syncCalendarAppointments({
+      supabase: makeSupabase([stored()]),
+      log,
+      ghlClientFactory: async () => makeGhl([{ ...appt('A1'), startTime: '2026-09-15T12:00:00+02:00' }]),
+    });
+    expect(r.updated).toBe(0);
+    expect(applyMock).not.toHaveBeenCalled();
+  });
+
   it('una cita nueva en GHL se matchea, se aplica como AppointmentCreate y avisa a la entrenadora', async () => {
     reset();
     const ghl = makeGhl([appt('A1')]);
