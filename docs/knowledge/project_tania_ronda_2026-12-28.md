@@ -1,8 +1,8 @@
 # Tania (tenant 7): ronda del 2026-12-28, la caída de Instagram y tres errores
 
-Tania avisó de que la IA no contestaba desde el lunes 21-dic y de tres errores. El motor y el coach v36 de
-esta ronda están **escritos y probados, sin desplegar ni cargar** hasta el OK de Iván. Lo único cambiado en
-producción es la clave de GHL del VPS.
+Tania avisó de que la IA no contestaba desde el lunes 21-dic y de tres errores. Motor **desplegado** el
+28-dic (`5da8d27`) y coach v36 con `identity_reply` **cargados** a las 16:24 UTC (bloque 36, snapshot v33, md5
+bd96d485). Falta verlos en conversaciones reales antes de decir «corregido».
 
 ## 1. La caída (21-dic 08:47 UTC a 28-dic 15:26 UTC)
 
@@ -40,9 +40,12 @@ producción es la clave de GHL del VPS.
 
 ## 4. Abierto
 
-- Desplegar el motor y cargar el v36 con `identity_reply` (`.tmp/ronda-tania-28-dic/cargar-v36.mjs`, con
-  `--rollback`). Sin `identity_reply`, V25 no actúa. Las versiones en portugués, inglés y francés son nuestras:
-  falta que Tania las valide.
+- **Saludos perdidos: registrados el 28-dic.** 75 personas de Instagram recibieron la bienvenida durante la
+  caída y no constaba en la BD. Sin ella, una respuesta corta deja la IA en pausa (visto en la 16413). Se
+  registraron con `routeGhlOutbound`, sin envíos ni cambios en GHL, y se quitó la pausa a la 16413. Los ids están
+  en `.tmp/ronda-tania-28-dic/saludos-recuperados-*.json`. Fuera quedaron dos personas a las que Tania ya escribe.
+- `cargar-v36.mjs --rollback` vuelve al v34 y quita `identity_reply`. Las versiones en portugués, inglés y
+  francés son nuestras: falta que Tania las valide.
 - Lo escrito hace más de 24 h se guarda y no se contesta solo (ventana de Meta): va a mano.
 - La 16401 contó hormigueo, menos fuerza y atrofia del glúteo, y la IA contestó «me quedo tranquila con eso».
   Sin corregir en esta ronda.

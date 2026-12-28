@@ -126,7 +126,7 @@ valor, nunca el valor. Escanear antes de commitear.
   con tope diario, los turnos caídos por saldo se reintentan solos y hay parte diario (§6c).
 - [Ronda 2026-12-28: la caída de Instagram y tres errores](project_tania_ronda_2026-12-28.md) —
   GHL cambió su clave de firma y el motor rechazó Instagram y Facebook una semana. Clave por `kid`, aviso
-  de canal mudo, V24 (criterio de zona), V25 (identidad) y coach v36, pendientes del OK de Iván.
+  de canal mudo, V24 (criterio de zona), V25 (identidad) y coach v36, en producción desde el 28-dic.
 
 ### Autoría de coaches (coach-engineering)
 
