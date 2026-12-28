@@ -17,6 +17,7 @@ import { evaluateInactivityRules } from '../services/labels/index.js';
 import { runAutoFollowupCron } from '../services/auto-followup-cron.js';
 import { checkIntegrationsHealth } from '../services/integration-health-check.js';
 import { checkSilentAi } from '../services/silent-ai-check.js';
+import { alertTrainerUnanswered } from '../services/trainer-unanswered-alert.js';
 import { checkTenantSpend } from '../services/spend-guard.js';
 import { syncCalendarAppointments } from '../services/calendar-sync.js';
 import { recoverNoCreditTurns } from '../services/turn-recovery.js';
@@ -302,6 +303,14 @@ export async function cronSchedulerPlugin(app: FastifyInstance): Promise<void> {
       if (result.silent > 0 || result.errors > 0) {
         app.log.info({ ...result }, 'silent-ai-check completed');
       }
+      // 2026-12-28 — y a la entrenadora, con más margen, si su tenant lo tiene encendido.
+      await alertTrainerUnanswered({
+        supabase: getSupabase(),
+        log: app.log as unknown as {
+          warn: (obj: unknown, msg?: string) => void;
+          error: (obj: unknown, msg?: string) => void;
+        },
+      });
     } catch (err) {
       app.log.error({ err }, 'tickSilentAi error');
     } finally {

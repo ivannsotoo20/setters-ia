@@ -68,6 +68,7 @@ function tenantContext(tenantName: string, eventLabel: string): string {
 // =============================================================================
 
 function renderHandoff(args: RenderArgs): RenderedEmail {
+  if (args.payload.kind === CHAT_UNANSWERED_KIND) return renderUnansweredChats(args);
   const p = args.payload;
   const conversationId = p.conversation_id as number | undefined;
   const leadName = (p.lead_first_name as string | undefined) ?? 'Lead sin nombre';
@@ -91,6 +92,71 @@ ${lastMessage ? `<div style="margin:14px 0;padding:14px;background:#f8fafc;borde
       cta: conversationId
         ? { url: panelUrl(`/conversations/${conversationId}`), label: 'Ver conversación' }
         : undefined,
+      showCopyUrl: false,
+      manageNotificationsUrl: panelUrl('/settings/preferences'),
+    }),
+  };
+}
+
+/** 2026-12-28 — `payload.kind` del aviso de `services/trainer-unanswered-alert.ts`. */
+export const CHAT_UNANSWERED_KIND = 'chat_unanswered';
+
+const UNANSWERED_MAX_LISTED = 25;
+
+/**
+ * Chats que la IA no ha contestado, para la entrenadora: quién, dónde y hasta
+ * cuándo. Uno por persona; el conjunto (varias a la vez) va sin nombres.
+ */
+function renderUnansweredChats(args: RenderArgs): RenderedEmail {
+  const p = args.payload;
+  const convs = Array.isArray(p.conversations)
+    ? (p.conversations as Array<Record<string, unknown>>)
+    : [];
+  const one = convs.length === 1;
+  const name = String(p.lead_first_name ?? 'Una persona');
+  const subject = one
+    ? `${name} está esperando respuesta`
+    : `${convs.length} personas están esperando respuesta`;
+  const url = (c: Record<string, unknown>) => panelUrl(`/conversations/${Number(c.conversation_id)}`);
+  const channel = (c: Record<string, unknown>) =>
+    CHANNEL_LABELS[String(c.channel_type ?? '')] ?? String(c.channel_type ?? '—');
+
+  const detail = one
+    ? `${field('Canal', channel(convs[0]!))}
+${field('Escribió', madridTime(convs[0]!.last_lead_at))}
+${field('Contéstale antes de', madridTime(convs[0]!.reply_before))}`
+    : `<ul style="margin:0 0 14px 0;padding-left:20px;color:#374151;font-size:14px;line-height:1.6;">${convs
+        .slice(0, UNANSWERED_MAX_LISTED)
+        .map(
+          (c) =>
+            `<li style="margin:6px 0;"><a href="${esc(url(c))}" style="color:#0f172a;">${esc(channel(c))}, escribió ${esc(madridTime(c.last_lead_at))}</a> · contéstale antes de ${esc(madridTime(c.reply_before))}</li>`,
+        )
+        .join('')}</ul>${
+        convs.length > UNANSWERED_MAX_LISTED
+          ? `<p style="margin:0 0 14px 0;color:#374151;font-size:14px;">Y ${convs.length - UNANSWERED_MAX_LISTED} más en el panel.</p>`
+          : ''
+      }`;
+
+  const body = `${greeting(args.trainerName)}<p style="margin:0 0 14px 0;color:#374151;font-size:15px;line-height:1.65;">${
+    one
+      ? `La IA no ha podido contestar a <strong style="color:#0f172a;">${esc(name)}</strong>. Escríbele tú, por favor.`
+      : 'La IA no ha podido contestar a estas personas. Escríbeles tú, por favor.'
+  }</p>
+${detail}
+<p style="margin:14px 0 0 0;color:#6b7280;font-size:13px;line-height:1.6;">Las horas son de España. Fyzon también ha recibido un aviso para revisar qué ha pasado.</p>`;
+
+  return {
+    subject,
+    html: renderEmailShell({
+      audience: 'trainer',
+      variant: 'notification',
+      preheader: one ? 'La IA no ha podido contestarle.' : 'La IA no ha podido contestarles.',
+      badge: tenantContext(args.tenantName, 'Sin respuesta'),
+      title: subject,
+      body,
+      cta: one
+        ? { url: url(convs[0]!), label: 'Abrir la conversación' }
+        : { url: panelUrl('/conversations'), label: 'Abrir conversaciones' },
       showCopyUrl: false,
       manageNotificationsUrl: panelUrl('/settings/preferences'),
     }),

@@ -47,5 +47,10 @@ bd96d485). Falta verlos en conversaciones reales antes de decir «corregido».
 - `cargar-v36.mjs --rollback` vuelve al v34 y quita `identity_reply`. Las versiones en portugués, inglés y
   francés son nuestras: falta que Tania las valide.
 - Lo escrito hace más de 24 h se guarda y no se contesta solo (ventana de Meta): va a mano.
+- **A Tania no le llega ningún aviso.** Su `trainer_preferences` no tiene `trainerEmail`, así que los handoff (87
+  desde octubre), las citas y los descartes salen `skipped`. Preparado y sin desplegar: su correo, suscripción solo
+  a `handoff` y el aviso de chats sin respuesta a los 60 min (`trainer-unanswered-alert.ts`).
+- **Avisos de cita repetidos.** `calendar-sync` encoló 1.189 `appointment_booked` para 22 citas. Hasta arreglarlo,
+  no suscribirla a ese aviso.
 - La 16401 contó hormigueo, menos fuerza y atrofia del glúteo, y la IA contestó «me quedo tranquila con eso».
   Sin corregir en esta ronda.

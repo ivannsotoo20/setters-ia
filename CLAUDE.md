@@ -575,6 +575,10 @@ Mismo día: el precio que el entrenador autoriza decir tal cual (`lead_qualifica
 
 `identityQuestionIn` y `answersIdentity`, mismo fichero. Si lo preguntan y la respuesta no lo reconoce, sale el literal de `lead_qualification.identity_reply` (`{ trainer_name, es, pt, en, fr }`), sin reintento. Sin esa clave no actúa.
 
+### Chats sin respuesta: aviso a la entrenadora (2026-12-28)
+
+`apps/motor-agente/src/services/trainer-unanswered-alert.ts`, en el mismo tick que la alarma de IA muda (que solo escribe a la agencia). Apagado por defecto: se enciende con `lead_qualification.trainer_unanswered_alert_minutes` (60 en el tenant 7). Sale como evento `handoff` con `payload.kind='chat_unanswered'`, uno por persona y sin su mensaje; más de tres a la vez, un correo conjunto sin nombres. Necesita `trainerEmail` y la suscripción `handoff` en `trainer_preferences`: sin `trainerEmail`, **todos** los avisos al entrenador se marcan `skipped`.
+
 ### Helper `detectAddressing` compartido
 
 Vive en `@fyzon/shared-validator` (`packages/shared-validator/src/lib/detect-addressing.ts`) porque V18 lo necesita. El motor lo importa de ahí para `mirror_lead`. Heurística: pronombres fuertes (tú/te/ti/contigo/usted/ustedes/consigo = 2pts) + conjugaciones débiles (tienes/eres/cuéntame/cuénteme = 1pt). Decisión: si ambos lados puntúan se desempata solo si diferencia ≥2x con markers fuertes; si no, `ambiguous`.
